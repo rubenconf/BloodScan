@@ -49,6 +49,8 @@ pub struct ScanArgs {
     timeout: Option<u64>,
     @cli.Command(value_name: "COUNT", help: "Extra attempts for ports that do not answer")
     retries: Option<u64>,
+    @cli.Command(help: "Only find open ports; do not identify services")
+    no_fingerprint: bool,
     @cli.Command(help: "Print the result as JSON")
     json: bool,
 }
@@ -116,14 +118,17 @@ pub fn result_code(report: core.Report) -> u8 {
     if failed.any({ host => host.error is .Some(.Denied) }) { EXIT_DENIED } else { EXIT_UNREACHABLE }
 }
 
-priv fn scan(req: Request, json: bool) -> u8 needs { ScanSystem } fails { engine.Interrupted, std.sys.DnsError, std.sys.IoError } {
+priv fn scan(req: Request, fingerprint: bool, json: bool) -> u8 needs { ScanSystem } fails { engine.Interrupted, std.sys.DnsError, std.sys.IoError } {
     std.sys.Stdio.eprintln(WARNING)
     std.sys.Stdio.eprintln(core.describe(req.settings, req.targets.len(), req.ports.len()))
     let started = std.sys.Clock.now()
     let hosts = engine.resolve(req.targets, req.ports, req.settings)?
     let result = engine.scan(hosts, req.ports, req.settings)?
+    if fingerprint && result.complete {
+        result.complete = engine.fingerprint(mut result.hosts, hosts, req.settings)?
+    }
     let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000
-    let report = core.Report { settings: req.settings, complete: result.complete, elapsed_ms, hosts: move result.hosts }
+    let report = core.Report { settings: req.settings, fingerprint, complete: result.complete, elapsed_ms, hosts: move result.hosts }
     std.sys.Stdio.write_out(if json { report.json() } else { report.text() })?
     result_code(report)
 }
@@ -140,7 +145,7 @@ priv fn usage_error(message: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn run(args: ScanArgs) -> u8 needs { ScanSystem, std.sys.Fs } {
     try {
-        scan(request(args)?, args.json)?
+        scan(request(args)?, !args.no_fingerprint, args.json)?
     } catch {
         core.BadPorts { text, reason } => usage_error("invalid ports '$text': $reason"),
         core.BadTarget { text, reason } => usage_error("invalid target '$text': $reason"),

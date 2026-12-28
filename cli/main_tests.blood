@@ -75,7 +75,7 @@ test "unknown names exit with 3" {
 
 priv fn report_with(errors: Vec<Option<core.HostError>>, complete: bool) -> core.Report {
     let hosts = [core.HostResult { target: "a", address: "a", error } for error in errors]
-    core.Report { settings: core.CAREFUL, complete, elapsed_ms: 0, hosts: move hosts }
+    core.Report { settings: core.CAREFUL, fingerprint: true, complete, elapsed_ms: 0, hosts: move hosts }
 }
 
 test "scan results map to exit codes" {
@@ -109,7 +109,7 @@ test "finds a real listener on localhost" {
         defer std.sys.Net.close_quiet(move listener)
         let open = std.sys.Net.local_port(listener)?
         let closed = closed_port()?
-        assert run_captured(["scan", "127.0.0.1", "-p", "$open,$closed", "--json"])? == 0
+        assert run_captured(["scan", "127.0.0.1", "-p", "$open,$closed", "--no-fingerprint", "--json"])? == 0
         let report = std.json.decode<core.Report>(std.sys.Stdio.Capture.stdout_text()?)?
         assert report.hosts[0].open == [core.OpenPort { port: open }]
         assert report.hosts[0].closed == 1
