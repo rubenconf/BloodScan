@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "stab",
+          "version": "1.2.3",
+          "rules": [
+            {
+              "id": "open-port",
+              "shortDescription": {
+                "text": "Open TCP port"
+              }
+            }
+          ]
+        }
+      },
+      "invocations": [
+        {
+          "executionSuccessful": true
+        }
+      ],
+      "results": [
+        {
+          "ruleId": "open-port",
+          "level": "note",
+          "message": {
+            "text": "TCP port 22 is open on web.test (ssh OpenSSH_9.7)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "tcp://10.0.0.1:22"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "open-port",
+          "level": "note",
+          "message": {
+            "text": "TCP port 443 is open on web.test (tls TLS 1.3)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "tcp://10.0.0.1:443"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "ruleId": "open-port",
+          "level": "note",
+          "message": {
+            "text": "TCP port 80 is open on ::1"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "tcp://[::1]:80"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

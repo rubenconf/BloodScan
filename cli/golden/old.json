@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "settings": {
+    "batch": 100,
+    "rate": 500,
+    "timeout_ms": 1500,
+    "retries": 1
+  },
+  "ports": "1-1000",
+  "fingerprint": true,
+  "complete": true,
+  "elapsed_ms": 2000,
+  "hosts": [
+    {
+      "target": "web.test",
+      "address": "10.0.0.1",
+      "open": [
+        {
+          "port": 21,
+          "service": {
+            "name": "ftp",
+            "detail": "ready",
+            "rule": "220-on-ftp-port",
+            "confidence": "High"
+          },
+          "banner": "220 ready\\r\\n"
+        },
+        {
+          "port": 22,
+          "service": {
+            "name": "ssh",
+            "detail": "OpenSSH_9.6",
+            "rule": "ssh-version",
+            "confidence": "High"
+          },
+          "banner": "SSH-2.0-OpenSSH_9.6\\r\\n"
+        }
+      ],
+      "closed": 998,
+      "filtered": 0,
+      "error": null
+    },
+    {
+      "target": "::1",
+      "address": "::1",
+      "open": [
+        {
+          "port": 80,
+          "service": null,
+          "banner": null
+        }
+      ],
+      "closed": 999,
+      "filtered": 0,
+      "error": null
+    }
+  ]
+}

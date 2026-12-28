@@ -4,6 +4,7 @@ pub const VERSION: str = "0.0.0"
 const WARNING: str = "Only scan systems you own or are explicitly authorised to test."
 
 const EXIT_PARTIAL: u8 = 1
+const EXIT_CHANGED: u8 = 1
 const EXIT_USAGE: u8 = 2
 const EXIT_RESOLVE: u8 = 3
 const EXIT_DENIED: u8 = 4
@@ -19,6 +20,7 @@ bundle ScanSystem = { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std
 )
 pub enum Stab {
     Scan(ScanArgs)
+    Diff(DiffArgs)
 }
 
 @derive(Copy, Eq, cli.Value)
@@ -51,9 +53,30 @@ pub struct ScanArgs {
     retries: Option<u64>,
     @cli.Command(help: "Only find open ports; do not identify services")
     no_fingerprint: bool,
-    @cli.Command(help: "Print the result as JSON")
+    @cli.Command(help: "Print the result as JSON", conflicts: "ndjson,sarif")
+    json: bool,
+    @cli.Command(help: "Print one JSON object per line", conflicts: "sarif,diff")
+    ndjson: bool,
+    @cli.Command(help: "Print the result as SARIF 2.1.0", conflicts: "diff")
+    sarif: bool,
+    @cli.Command(value_name: "FILE", help: "Compare with an earlier --json result and print the changes")
+    diff: Option<str>,
+    @cli.Command(value_name: "FILE", help: "Write the result to a file instead of stdout")
+    output: Option<str>,
+}
+
+@derive(cli.Command)
+@cli.Command(about: "Compare two --json results")
+pub struct DiffArgs {
+    @cli.Command(positional: true, value_name: "OLD", help: "The earlier result")
+    old: str,
+    @cli.Command(positional: true, value_name: "NEW", help: "The later result")
+    new: str,
+    @cli.Command(help: "Print the changes as JSON")
     json: bool,
 }
+
+struct FileError { path: str, reason: str }
 
 pub struct Request {
     pub targets: Vec<core.Target>,
@@ -118,7 +141,25 @@ pub fn result_code(report: core.Report) -> u8 {
     if failed.any({ host => host.error is .Some(.Denied) }) { EXIT_DENIED } else { EXIT_UNREACHABLE }
 }
 
-priv fn scan(req: Request, fingerprint: bool, json: bool) -> u8 needs { ScanSystem } fails { engine.Interrupted, std.sys.DnsError, std.sys.IoError } {
+priv fn load_report(path: str) -> core.Report needs { std.sys.Fs } fails { FileError } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(found) = text else { fail FileError { path: path.clone(), reason: "cannot read this file" } }
+    try { core.parse_report(found)? } catch {
+        core.BadReport {} => fail FileError { path: path.clone(), reason: "not a result from stab scan --json" },
+    }
+}
+
+priv fn write_result(output: Option<str>, text: str) needs { std.sys.Fs, std.sys.Stdio } fails { FileError, std.sys.IoError } {
+    let .Some(path) = output else {
+        std.sys.Stdio.write_out(text)?
+        return
+    }
+    try { std.sys.write_text(path, text)? } catch {
+        std.sys.IoError { kind, .. } => fail FileError { path: path.clone(), reason: kind.message() },
+    }
+}
+
+priv fn scan(req: Request, fingerprint: bool) -> core.Report needs { ScanSystem } fails { engine.Interrupted, std.sys.DnsError, std.sys.IoError } {
     std.sys.Stdio.eprintln(WARNING)
     std.sys.Stdio.eprintln(core.describe(req.settings, req.targets.len(), req.ports.len()))
     let started = std.sys.Clock.now()
@@ -127,10 +168,21 @@ priv fn scan(req: Request, fingerprint: bool, json: bool) -> u8 needs { ScanSyst
     if fingerprint && result.complete {
         result.complete = engine.fingerprint(mut result.hosts, hosts, req.settings)?
     }
-    let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000
-    let report = core.Report { settings: req.settings, fingerprint, complete: result.complete, elapsed_ms, hosts: move result.hosts }
-    std.sys.Stdio.write_out(if json { report.json() } else { report.text() })?
-    result_code(report)
+    core.Report {
+        settings: req.settings,
+        ports: core.format_ports(req.ports),
+        fingerprint,
+        complete: result.complete,
+        elapsed_ms: (std.sys.Clock.now() - started) / 1_000_000,
+        hosts: move result.hosts,
+    }
+}
+
+priv fn render(report: core.Report, args: ScanArgs) -> str {
+    if args.json { return report.json() }
+    if args.ndjson { return report.ndjson() }
+    if args.sarif { return report.sarif(VERSION) }
+    report.text()
 }
 
 priv fn resolve_error(host: str, reason: str) -> u8 needs { std.sys.Stdio } {
@@ -145,11 +197,24 @@ priv fn usage_error(message: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn run(args: ScanArgs) -> u8 needs { ScanSystem, std.sys.Fs } {
     try {
-        scan(request(args)?, !args.no_fingerprint, args.json)?
+        let req = request(args)?
+        let earlier: Option<core.Report> = if args.diff is .Some(path) { .Some(load_report(path)?) } else { .None }
+        let report = scan(req, !args.no_fingerprint)?
+        let code = result_code(report)
+        if earlier is .Some(old) {
+            let diff = core.compare(old, report)?
+            write_result(args.output, if args.json { diff.json() } else { diff.text() })?
+            if code == 0 && !diff.changes.is_empty() { EXIT_CHANGED } else { code }
+        } else {
+            write_result(args.output, render(report, args))?
+            code
+        }
     } catch {
         core.BadPorts { text, reason } => usage_error("invalid ports '$text': $reason"),
         core.BadTarget { text, reason } => usage_error("invalid target '$text': $reason"),
         core.BadSetting { name, min, max } => usage_error("--$name must be from $min to $max"),
+        core.NothingToCompare {} => usage_error("the scans have no targets or ports in common"),
+        FileError { path, reason } => usage_error("$path: $reason"),
         engine.Interrupted {} => {
             std.sys.Stdio.eprintln("stab: interrupted before scanning")
             EXIT_PARTIAL
@@ -167,10 +232,27 @@ pub fn run(args: ScanArgs) -> u8 needs { ScanSystem, std.sys.Fs } {
     }
 }
 
+pub fn run_diff(args: DiffArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let diff = core.compare(load_report(args.old)?, load_report(args.new)?)?
+        std.sys.Stdio.write_out(if args.json { diff.json() } else { diff.text() })?
+        if diff.complete && diff.changes.is_empty() { 0 } else { EXIT_CHANGED }
+    } catch {
+        FileError { path, reason } => usage_error("$path: $reason"),
+        core.BadPorts { .. } => usage_error("a result has an invalid port list"),
+        core.NothingToCompare {} => usage_error("the scans have no targets or ports in common"),
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("stab: ${kind.message()}")
+            EXIT_FAILED
+        },
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Env, ScanSystem, std.sys.Fs } {
     cli.run_as<Stab>("stab", VERSION) { command =>
         match command {
             .Scan(args) => run(args),
+            .Diff(args) => run_diff(args),
         }
     }
 }

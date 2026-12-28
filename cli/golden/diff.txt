@@ -1,0 +1,3 @@
+closed   web.test 21/tcp  ftp ready
+changed  web.test 22/tcp  ssh OpenSSH_9.6 -> ssh OpenSSH_9.7
+opened   web.test 443/tcp  tls TLS 1.3

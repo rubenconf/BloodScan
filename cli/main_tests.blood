@@ -8,6 +8,7 @@ bundle Live = {
 priv fn parse(args: Vec<str>) -> ScanArgs fails { cli.Usage } {
     match cli.parse_versioned<Stab>("stab", VERSION, args)? {
         .Scan(scan) => scan,
+        .Diff(_) => fail cli.refuse("expected a scan"),
     }
 }
 
@@ -55,6 +56,8 @@ test "usage errors exit with 2 and print nothing on stdout" {
     assert usage_code(["scan", "::1", "--all", "--top", "5"]) == 2
     assert usage_code(["scan", "::1", "-p", "80", "--all"]) == 2
     assert usage_code(["scan", "::1", "--profile", "stealth"]) == 2
+    assert usage_code(["scan", "::1", "--json", "--sarif"]) == 2
+    assert usage_code(["scan", "::1", "--diff", "old.json", "--ndjson"]) == 2
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.NetEnv, std.sys.Signals.Test, std.sys.Dns.Memory, std.sys.MemFs, std.sys.Stdio.Capture } {
         assert run_captured(["scan"])? == 2
         assert run_captured(["scan", "10.0.0.0/8"])? == 2
@@ -75,7 +78,7 @@ test "unknown names exit with 3" {
 
 priv fn report_with(errors: Vec<Option<core.HostError>>, complete: bool) -> core.Report {
     let hosts = [core.HostResult { target: "a", address: "a", error } for error in errors]
-    core.Report { settings: core.CAREFUL, fingerprint: true, complete, elapsed_ms: 0, hosts: move hosts }
+    core.Report { settings: core.CAREFUL, ports: "80", fingerprint: true, complete, elapsed_ms: 0, hosts: move hosts }
 }
 
 test "scan results map to exit codes" {
@@ -122,5 +125,64 @@ test "a scan closes every descriptor it opens" {
         let before = std.sys.Fs.list("/proc/self/fd")?.len()
         assert run_captured(["scan", "127.0.0.1", "::1", "-p", "1-2000", "--profile", "ctf"])? == 0
         assert std.sys.Fs.list("/proc/self/fd")?.len() == before
+    }
+}
+
+priv fn golden(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("cli/golden/$name")?
+}
+
+priv fn diff_files(old: str, new: str, json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    run_diff(DiffArgs { old: "cli/golden/$old", new: "cli/golden/$new", json })
+}
+
+test "golden diff" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture } {
+        assert diff_files("old.json", "new.json", false) == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == golden("diff.txt")?
+    }
+}
+
+test "golden diff as JSON" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture } {
+        assert diff_files("old.json", "new.json", true) == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == golden("diff.json")?
+    }
+}
+
+test "identical results exit with 0" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture } {
+        assert diff_files("new.json", "new.json", false) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "No changes.\n"
+    }
+}
+
+test "unreadable results exit with 2" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture } {
+        assert diff_files("missing.json", "new.json", false) == 2
+        assert diff_files("diff.txt", "new.json", false) == 2
+    }
+}
+
+test "golden SARIF and NDJSON" {
+    provide { std.sys.SystemFs } {
+        let report = core.parse_report(golden("new.json")?)?
+        assert report.sarif("1.2.3") == golden("new.sarif")?
+        assert report.ndjson() == golden("new.ndjson")?
+    }
+}
+
+test "scan --diff reports changes since a saved result" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.NetEnv, std.sys.Signals.Test, std.sys.Dns.Memory, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run_captured(["scan", "127.0.0.1", "-p", "80,81", "--no-fingerprint", "--json", "--output", "old.json"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert run_captured(["scan", "127.0.0.1", "-p", "80,81", "--no-fingerprint", "--diff", "old.json"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "No changes.\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(80), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        assert run_captured(["scan", "127.0.0.1", "-p", "80,81", "--no-fingerprint", "--diff", "old.json"])? == 1
+        assert std.sys.Stdio.Capture.stdout_text()? == "opened   127.0.0.1 80/tcp\n"
+        assert run_captured(["scan", "127.0.0.1", "-p", "9", "--diff", "old.json"])? == 2
     }
 }

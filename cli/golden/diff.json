@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "complete": true,
+  "changes": [
+    {
+      "kind": "Closed",
+      "target": "web.test",
+      "port": 21,
+      "before": "ftp ready",
+      "after": ""
+    },
+    {
+      "kind": "ServiceChanged",
+      "target": "web.test",
+      "port": 22,
+      "before": "ssh OpenSSH_9.6",
+      "after": "ssh OpenSSH_9.7"
+    },
+    {
+      "kind": "Opened",
+      "target": "web.test",
+      "port": 443,
+      "before": "",
+      "after": "tls TLS 1.3"
+    }
+  ],
+  "not_compared": []
+}
