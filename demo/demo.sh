@@ -1,27 +1,14 @@
 #!/bin/sh
-# Shows stab against servers this script starts on localhost.
-# Record it with: asciinema rec -c "demo/demo.sh ./stab" demo.cast
+# Scans servers this script starts on localhost.
+# Record it with: asciinema rec --window-size 80x13 -c "demo/demo.sh ./stab" demo.cast
 set -eu
 
 stab=$(realpath "${1:-./stab}")
-here=$(dirname "$(realpath "$0")")
-work=$(mktemp -d)
-cd "$work"
-
-python3 "$here/servers.py" &
-servers=$!
-trap 'kill $servers 2>/dev/null || true; rm -rf "$work"' EXIT
+python3 "$(dirname "$(realpath "$0")")/servers.py" &
+trap 'kill $! 2>/dev/null || true' EXIT
 sleep 1
 
-show() {
-    printf '\n$ stab %s\n' "$*"
-    sleep 1
-    "$stab" "$@" || true
-    sleep 2
-}
-
-show scan localhost -p 2222,2525,8080
-show scan localhost -p 2222,2525,8080 --json --output before.json
-kill $servers
-wait $servers 2>/dev/null || true
-show scan localhost -p 2222,2525,8080 --diff before.json
+printf '$ stab scan localhost -p 2222,2525,8080\n'
+sleep 1
+"$stab" scan localhost -p 2222,2525,8080
+sleep 1
