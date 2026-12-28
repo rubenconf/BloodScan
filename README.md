@@ -31,6 +31,16 @@ stab scan --targets-file lab.txt --all --json
 
 Output is text by default, or `--json`, `--ndjson` or `--sarif`. Results go to stdout, or to a file with `--output`; the warning and effective settings go to stderr. Run `stab scan --help` for all options.
 
+```
+localhost (127.0.0.1)
+PORT       STATE  SERVICE  VERSION
+2222/tcp   open   ssh      OpenSSH_9.6
+8080/tcp   open   http     demo/1.0
+2 open, 0 closed, 0 filtered
+```
+
+On a terminal, text output adds a little personality. `--plain`, `--accessible`, `NO_COLOR`, a pipe or `--output` turns it off, and JSON, NDJSON and SARIF never have it. Scripts should read the machine formats.
+
 | Profile | Open at once | Per second | Timeout | Retries |
 |---|---|---|---|---|
 | `careful` (default) | 100 | 500 | 1500 ms | 1 |
