@@ -1,0 +1,123 @@
+namespace core
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ChangeKind { Opened, Closed, ServiceChanged }
+
+@derive(Eq, Show, std.Json)
+pub struct Change {
+    pub kind: ChangeKind,
+    pub target: str,
+    pub port: u16,
+    pub before: str = "",
+    pub after: str = "",
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Diff {
+    pub version: u64 = 1,
+    /// Whether both scans finished. If not, some changes may be missing.
+    pub complete: bool,
+    pub changes: Vec<Change>,
+    /// Targets present in only one of the scans.
+    pub not_compared: Vec<str>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct NothingToCompare {}
+
+priv fn label(entry: OpenPort) -> str {
+    if entry.service is .Some(service) {
+        return if service.detail.is_empty() { service.name.clone() } else { "${service.name} ${service.detail}" }
+    }
+    if entry.banner is .Some(text) { "unknown $text" } else { "unknown" }
+}
+
+priv fn port_set(report: Report) -> Set<u16> fails { BadPorts } {
+    let ports: Set<u16> = Set.new()
+    for port in parse_ports(report.ports)? { ports.insert(port) }
+    ports
+}
+
+priv fn find_port(host: HostResult, port: u16) -> Option<OpenPort> {
+    for entry in host.open {
+        if entry.port == port { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn find_host(report: Report, target: str) -> Option<HostResult> {
+    for host in report.hosts {
+        if host.target == target { return .Some(host.clone()) }
+    }
+    .None
+}
+
+/// Compares the targets and ports covered by both scans. A port missing from
+/// an unfinished scan is not a change.
+pub fn compare(old: Report, new: Report) -> Diff fails { BadPorts, NothingToCompare } {
+    let old_ports = port_set(old)?
+    let new_ports = port_set(new)?
+    let services = old.fingerprint && new.fingerprint
+    let changes: Vec<Change> = []
+    let not_compared: Vec<str> = []
+    let compared: u64 = 0
+    for host in new.hosts {
+        let target = host.target.clone()
+        let .Some(earlier) = find_host(old, target) else {
+            not_compared.push(target.clone())
+            continue
+        }
+        compared += 1
+        for entry in host.open {
+            if !old_ports.contains(entry.port) { continue }
+            let after = if new.fingerprint { label(entry) } else { "" }
+            match find_port(earlier, entry.port) {
+                .None => if old.complete && earlier.error is .None {
+                    changes.push(Change { kind: .Opened, target: target.clone(), port: entry.port, after: after.clone() })
+                },
+                .Some(previous) => if services && label(previous) != after {
+                    changes.push(Change { kind: .ServiceChanged, target: target.clone(), port: entry.port, before: label(previous), after: after.clone() })
+                },
+            }
+        }
+        if !new.complete || host.error is .Some(_) { continue }
+        for entry in earlier.open {
+            if new_ports.contains(entry.port) && find_port(host, entry.port) is .None {
+                let before = if old.fingerprint { label(entry) } else { "" }
+                changes.push(Change { kind: .Closed, target: target.clone(), port: entry.port, before: before.clone() })
+            }
+        }
+    }
+    for host in old.hosts {
+        if find_host(new, host.target) is .None { not_compared.push(host.target.clone()) }
+    }
+    if compared == 0 || !old_ports.items_view().any({ port => new_ports.contains(port) }) { fail NothingToCompare {} }
+    changes.sort_by { a, b => a.target.cmp(b.target).then(a.port.cmp(b.port)) }
+    Diff { complete: old.complete && new.complete, changes: move changes, not_compared: move not_compared }
+}
+
+pub fn Diff.json(d: Diff) -> str {
+    let text = std.json.encode_pretty(d)
+    text.push("\n")
+    text
+}
+
+pub fn Diff.text(d: Diff) -> str {
+    let out = ""
+    for change in d.changes {
+        let line = match change.kind {
+            .Opened => "opened   ${change.target} ${change.port}/tcp  ${change.after}",
+            .Closed => "closed   ${change.target} ${change.port}/tcp  ${change.before}",
+            .ServiceChanged => "changed  ${change.target} ${change.port}/tcp  ${change.before} -> ${change.after}",
+        }
+        // Saved reports may have been edited, so their text is not trusted.
+        out.push(banner_line(line.trim()))
+        out.push("\n")
+    }
+    for target in d.not_compared { out.push("not compared  ${banner_line(target)}\n") }
+    if !d.complete { out.push("One of the scans is incomplete, so changes may be missing.\n") }
+    if d.changes.is_empty() { out.push("No changes.\n") }
+    out
+}
+
+priv fn banner_line(text: str) -> str { ascii(std.bytes.of_str(text)).replace("\n", " ") }

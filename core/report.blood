@@ -25,10 +25,20 @@ pub struct HostResult {
 pub struct Report {
     pub version: u64 = 1,
     pub settings: Settings,
+    pub ports: str,
     pub fingerprint: bool,
     pub complete: bool,
     pub elapsed_ms: u64,
     pub hosts: Vec<HostResult>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadReport {}
+
+pub fn parse_report(text: str) -> Report fails { BadReport } {
+    let report = try { std.json.decode<Report>(text)? } catch { std.json.Bad { .. } => fail BadReport {} }
+    if report.version != 1 { fail BadReport {} }
+    report
 }
 
 pub fn Report.json(r: Report) -> str {

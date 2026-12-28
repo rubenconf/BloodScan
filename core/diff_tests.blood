@@ -1,0 +1,109 @@
+namespace core
+
+priv fn report(ports: str, open: Vec<OpenPort>) -> Report {
+    Report {
+        settings: CAREFUL,
+        ports: ports.clone(),
+        fingerprint: true,
+        complete: true,
+        elapsed_ms: 1,
+        hosts: [HostResult { target: "lab", address: "10.0.0.1", open: open.clone() }],
+    }
+}
+
+priv fn web(server: str) -> OpenPort {
+    OpenPort { port: 80, service: .Some(Service { name: "http", detail: server.clone(), rule: "http-status", confidence: .High }), banner: .Some("Date: $server") }
+}
+
+priv fn kinds(old: Report, new: Report) -> Vec<ChangeKind> fails { BadPorts, NothingToCompare } {
+    [change.kind for change in compare(old, new)?.changes]
+}
+
+test "each kind of change" {
+    let old = report("1-100", [OpenPort { port: 22 }, web("nginx/1")])
+    let new = report("1-100", [OpenPort { port: 23 }, web("nginx/2")])
+    let diff = compare(old, new)?
+    assert [change.port for change in diff.changes] == [22, 23, 80]
+    assert kinds(old, new)? == [.Closed, .Opened, .ServiceChanged]
+    assert diff.changes[2].before == "http nginx/1"
+    assert diff.changes[2].after == "http nginx/2"
+}
+
+test "raw answers count only for unknown services" {
+    let known = web("nginx")
+    known.banner = .Some("another date")
+    assert kinds(report("80", [web("nginx")]), report("80", [known]))?.is_empty()
+    let a = OpenPort { port: 9, banner: .Some("a") }
+    let b = OpenPort { port: 9, banner: .Some("b") }
+    assert kinds(report("9", [a]), report("9", [b]))? == [.ServiceChanged]
+}
+
+test "only ports covered by both scans are compared" {
+    let old = report("1-50", [OpenPort { port: 22 }, OpenPort { port: 30 }])
+    let new = report("25-100", [OpenPort { port: 30 }, OpenPort { port: 80 }])
+    assert kinds(old, new)?.is_empty()
+    let nothing: Option<Vec<ChangeKind>> = try kinds(report("1", []), report("2", []))
+    assert nothing is .None
+}
+
+test "services are ignored unless both scans identified them" {
+    let plain = report("80", [OpenPort { port: 80 }])
+    plain.fingerprint = false
+    assert kinds(plain, report("80", [web("nginx")]))?.is_empty()
+}
+
+test "unfinished scans do not invent changes" {
+    let old = report("1-100", [OpenPort { port: 22 }])
+    let new = report("1-100", [OpenPort { port: 23 }])
+    new.complete = false
+    assert kinds(old, new)? == [.Opened]
+    old.complete = false
+    let diff = compare(old, new)?
+    assert diff.changes.is_empty()
+    assert !diff.complete
+}
+
+test "hosts in one scan only are listed" {
+    let old = report("80", [])
+    let new = report("80", [])
+    new.hosts.push(HostResult { target: "extra", address: "10.0.0.2" })
+    assert compare(old, new)?.not_compared == ["extra"]
+    assert compare(new, old)?.not_compared == ["extra"]
+}
+
+test "diff text strips control characters" {
+    let old = report("80", [])
+    let new = report("80", [OpenPort { port: 80, banner: .Some("\x1b[31m\n") }])
+    let text = compare(old, new)?.text()
+    for i in 0..text.len() { assert text.byte(i) == '\n' || is_printable(text.byte(i)) }
+}
+
+priv fn random_report(mut tape: std.Tape) -> Report {
+    let open: Vec<OpenPort> = []
+    for port in 1u64..=12 {
+        if tape.pick(2) == 0 { open.push(OpenPort { port: port.to_u16(), banner: .Some("${tape.pick(2)}") }) }
+    }
+    report("1-12", open)
+}
+
+test "swapping the scans reverses every change" (seed: u64, mut tape: std.Tape) {
+    let old = random_report(mut tape)
+    let new = random_report(mut tape)
+    let forward = compare(old, new)?.changes
+    let backward = compare(new, old)?.changes
+    assert compare(old, old)?.changes.is_empty()
+    assert forward.len() == backward.len()
+    for i in 0..forward.len() {
+        assert forward[i].port == backward[i].port
+        assert forward[i].before == backward[i].after
+        assert forward[i].after == backward[i].before
+    }
+}
+
+test "damaged reports are refused" {
+    assert (try parse_report("")).is_err()
+    assert (try parse_report("{}")).is_err()
+    let newer = report("80", [])
+    newer.version = 2
+    assert (try parse_report(newer.json())).is_err()
+}

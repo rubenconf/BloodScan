@@ -10,6 +10,11 @@ test "ports are sorted and unique" {
     assert parse_ports("1-65535")? == all_ports()
 }
 
+test "ports are written as ranges" {
+    assert format_ports([82, 80, 81, 22, 22]) == "22,80-82"
+    assert format_ports(all_ports()) == "1-65535"
+}
+
 test "bad ports are refused" {
     for spec in ["", "0", "65536", "http", "22,", "-", "80-", "1-2-3", "-1", "99999999999999999999"] {
         assert ports_error(spec) != "accepted"
@@ -23,6 +28,7 @@ test "formatted ports parse back" (seed: u64, mut tape: std.Tape) {
     want.sort()
     want.dedup()
     assert parse_ports(spec)? == want
+    assert parse_ports(format_ports(want))? == want
 }
 
 test "top ports are unique and start with the most common" {
@@ -149,6 +155,7 @@ test "pacer limits the burst after a stall" {
 priv fn sample() -> Report {
     Report {
         settings: CAREFUL,
+        ports: "20-29,80",
         fingerprint: true,
         complete: true,
         elapsed_ms: 12,

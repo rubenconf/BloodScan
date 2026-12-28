@@ -1,0 +1,111 @@
+namespace core
+
+@derive(std.Json)
+struct PortLine { event: str = "port", target: str, address: str, port: u16, service: Option<Service>, banner: Option<str> }
+
+@derive(std.Json)
+struct HostLine { event: str = "host", target: str, address: str, open: u64, closed: u64, filtered: u64, error: Option<HostError> }
+
+@derive(std.Json)
+struct EndLine { event: str = "end", version: u64, settings: Settings, ports: str, fingerprint: bool, complete: bool, elapsed_ms: u64 }
+
+priv fn push_line<T: std.Json>(mut out: str, value: T) {
+    out.push(std.json.encode(value))
+    out.push("\n")
+}
+
+/// One JSON object per open port, then per host, then one for the scan.
+pub fn Report.ndjson(r: Report) -> str {
+    let out = ""
+    for host in r.hosts {
+        for entry in host.open {
+            push_line(mut out, PortLine { target: host.target.clone(), address: host.address.clone(), port: entry.port, service: entry.service.clone(), banner: entry.banner.clone() })
+        }
+        push_line(mut out, HostLine { target: host.target.clone(), address: host.address.clone(), open: host.open.len(), closed: host.closed, filtered: host.filtered, error: host.error })
+    }
+    push_line(mut out, EndLine { version: r.version, settings: r.settings, ports: r.ports.clone(), fingerprint: r.fingerprint, complete: r.complete, elapsed_ms: r.elapsed_ms })
+    out
+}
+
+@derive(std.Json)
+struct SarifText { text: str }
+
+@derive(std.Json)
+struct SarifRule {
+    id: str,
+    @std.Json(rename: "shortDescription")
+    short_description: SarifText,
+}
+
+@derive(std.Json)
+struct SarifDriver { name: str, version: str, rules: Vec<SarifRule> }
+
+@derive(std.Json)
+struct SarifTool { driver: SarifDriver }
+
+@derive(std.Json)
+struct SarifArtifact { uri: str }
+
+@derive(std.Json)
+struct SarifPhysical {
+    @std.Json(rename: "artifactLocation")
+    artifact: SarifArtifact,
+}
+
+@derive(std.Json)
+struct SarifLocation {
+    @std.Json(rename: "physicalLocation")
+    physical: SarifPhysical,
+}
+
+@derive(std.Json)
+struct SarifResult {
+    @std.Json(rename: "ruleId")
+    rule_id: str = "open-port",
+    level: str = "note",
+    message: SarifText,
+    locations: Vec<SarifLocation>,
+}
+
+@derive(Copy, std.Json)
+struct SarifInvocation {
+    @std.Json(rename: "executionSuccessful")
+    successful: bool,
+}
+
+@derive(std.Json)
+struct SarifRun { tool: SarifTool, invocations: Vec<SarifInvocation>, results: Vec<SarifResult> }
+
+@derive(std.Json)
+struct SarifLog {
+    @std.Json(rename: "$$schema")
+    schema: str = "https://json.schemastore.org/sarif-2.1.0.json",
+    version: str = "2.1.0",
+    runs: Vec<SarifRun>,
+}
+
+priv fn sarif_result(host: HostResult, entry: OpenPort) -> SarifResult {
+    let address = if host.address.contains(":") { "[${host.address}]" } else { host.address.clone() }
+    let service = if entry.service is .Some(_) { " (${label(entry)})" } else { "" }
+    SarifResult {
+        message: SarifText { text: "TCP port ${entry.port} is open on ${host.target}$service" },
+        locations: [SarifLocation { physical: SarifPhysical { artifact: SarifArtifact { uri: "tcp://$address:${entry.port}" } } }],
+    }
+}
+
+/// SARIF 2.1.0 with one note per open port.
+pub fn Report.sarif(r: Report, version: str) -> str {
+    let results: Vec<SarifResult> = []
+    for host in r.hosts {
+        for entry in host.open { results.push(sarif_result(host, entry)) }
+    }
+    let rules: Vec<SarifRule> = [SarifRule { id: "open-port", short_description: SarifText { text: "Open TCP port" } }]
+    let run = SarifRun {
+        tool: SarifTool { driver: SarifDriver { name: "stab", version: version.clone(), rules: move rules } },
+        invocations: [SarifInvocation { successful: r.complete }],
+        results: move results,
+    }
+    let text = std.json.encode_pretty(SarifLog { runs: [move run] })
+    text.push("\n")
+    text
+}

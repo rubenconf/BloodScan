@@ -30,6 +30,22 @@ pub fn parse_ports(spec: str) -> Vec<u16> fails { BadPorts } {
     ports
 }
 
+/// Writes ports in the form `parse_ports` reads, such as `22,80-82`.
+pub fn format_ports(ports: Vec<u16>) -> str {
+    let sorted = ports.clone()
+    sorted.sort()
+    sorted.dedup()
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while i < sorted.len() {
+        let last = i
+        while last + 1 < sorted.len() && sorted[last + 1] == sorted[last] + 1 { last += 1 }
+        parts.push(if last == i { "${sorted[i]}" } else { "${sorted[i]}-${sorted[last]}" })
+        i = last + 1
+    }
+    std.text.join(parts, ",")
+}
+
 pub fn all_ports() -> Vec<u16> {
     [port.to_u16() for port in 1u64..=65535]
 }
