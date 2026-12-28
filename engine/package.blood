@@ -1,0 +1,6 @@
+Package {
+    name: "engine"
+    version: "0.0.0"
+    caps: []
+    deps: [Dep { name: "core", caps: [] }]
+}
