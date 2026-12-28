@@ -6,5 +6,7 @@ Package {
     deps: [
         Dep { name: "core", caps: [] }
         Dep { name: "engine", caps: [] }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
     ]
 }

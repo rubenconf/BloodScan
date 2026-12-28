@@ -1,0 +1,61 @@
+namespace stab
+
+const HELLO: str = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+"#
+
+/// Runs the server on the simulated network and returns its replies.
+priv fn serve_calls(calls: Vec<str>) -> Vec<str> fails { std.Malformed, std.sys.IoError } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.NetEnv, std.sys.Signals.Test, std.sys.Dns.Memory, std.sys.MemFs, std.sys.Stdio.Capture } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(80), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Stdio.Capture.feed_text(HELLO)
+        for call in calls { std.sys.Stdio.Capture.feed_text("$call\n") }
+        assert run_mcp() == 0
+        let replies = std.sys.Stdio.Capture.stdout_text()?
+        [line.clone() for line in replies.trim().split("\n")]
+    }
+}
+
+priv fn call_scan(arguments: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"scan\",\"arguments\":$arguments}}"
+}
+
+test "offers exactly one tool" {
+    let replies = serve_calls([r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#])?
+    assert replies.len() == 2
+    assert replies[0].contains(WARNING)
+    assert replies[1].split("\"inputSchema\"").len() == 2
+    assert replies[1].contains("\"name\":\"scan\"")
+}
+
+test "scans and returns a report" {
+    let replies = serve_calls([call_scan(r#"{"targets":["127.0.0.1"],"ports":"80,81"}"#)])?
+    let reply = std.json.Cursor.new(std.bytes.of_str(replies[1])).field("result")?
+    let report = reply.field("structuredContent")?.decode<core.Report>()?
+    assert report.settings == core.CAREFUL
+    assert report.hosts[0].open[0].port == 80
+    assert report.hosts[0].closed == 1
+}
+
+test "the caps and profiles cannot be bypassed" {
+    for arguments in [
+        r#"{"targets":[]}"#,
+        r#"{"targets":["10.0.0.0/8"]}"#,
+        r#"{"targets":["10.0.0.0/24"],"ports":"1-65535"}"#,
+        r#"{"targets":["127.0.0.1"],"ports":"0"}"#,
+        r#"{"targets":["127.0.0.1"],"profile":"ctf"}"#,
+        r#"{"targets":["127.0.0.1"],"rate":10000}"#,
+        r#"{"targets":["127.0.0.1"],"output":"/tmp/x"}"#,
+        r#"{"targets":["missing.test"]}"#,
+        "{}",
+    ] {
+        let replies = serve_calls([call_scan(arguments)])?
+        assert replies[1].contains("\"isError\":true")
+    }
+}
+
+test "malformed messages do not stop the server" {
+    let replies = serve_calls(["not json", "{}", call_scan(r#"{"targets":["127.0.0.1"],"ports":"80"}"#)])?
+    assert replies[replies.len() - 1].contains("\"structuredContent\"")
+}

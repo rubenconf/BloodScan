@@ -8,7 +8,7 @@ bundle Live = {
 priv fn parse(args: Vec<str>) -> ScanArgs fails { cli.Usage } {
     match cli.parse_versioned<Stab>("stab", VERSION, args)? {
         .Scan(scan) => scan,
-        .Diff(_) => fail cli.refuse("expected a scan"),
+        _ => fail cli.refuse("expected a scan"),
     }
 }
 

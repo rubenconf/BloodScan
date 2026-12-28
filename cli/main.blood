@@ -21,6 +21,7 @@ bundle ScanSystem = { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std
 pub enum Stab {
     Scan(ScanArgs)
     Diff(DiffArgs)
+    Mcp(McpArgs)
 }
 
 @derive(Copy, Eq, cli.Value)
@@ -32,37 +33,37 @@ pub struct ScanArgs {
     @cli.Command(positional: true, value_name: "TARGET", help: "Hostnames, IP addresses or CIDR ranges")
     targets: Vec<str>,
     @cli.Command(value_name: "FILE", help: "Read more targets from a file, one per line")
-    targets_file: Option<str>,
+    targets_file: Option<str> = .None,
     @cli.Command(short: "p", value_name: "PORTS", help: "Ports to scan, such as 22,80,8000-8100", conflicts: "top,all")
-    ports: Option<str>,
+    ports: Option<str> = .None,
     @cli.Command(value_name: "COUNT", help: "Scan the most common ports [default: 1000]", conflicts: "all")
-    top: Option<u64>,
+    top: Option<u64> = .None,
     @cli.Command(help: "Scan all 65535 ports")
-    all: bool,
+    all: bool = false,
     @cli.Command(value_name: "PORTS", help: "Ports to skip")
-    exclude_ports: Option<str>,
+    exclude_ports: Option<str> = .None,
     @cli.Command(help: "Speed preset; ctf is aggressive", default: "careful")
     profile: Profile,
     @cli.Command(value_name: "COUNT", help: "Maximum connections open at once")
-    batch: Option<u64>,
+    batch: Option<u64> = .None,
     @cli.Command(value_name: "PER_SECOND", help: "New connections per second")
-    rate: Option<u64>,
+    rate: Option<u64> = .None,
     @cli.Command(value_name: "MS", help: "Longest wait for each connection")
-    timeout: Option<u64>,
+    timeout: Option<u64> = .None,
     @cli.Command(value_name: "COUNT", help: "Extra attempts for ports that do not answer")
-    retries: Option<u64>,
+    retries: Option<u64> = .None,
     @cli.Command(help: "Only find open ports; do not identify services")
-    no_fingerprint: bool,
+    no_fingerprint: bool = false,
     @cli.Command(help: "Print the result as JSON", conflicts: "ndjson,sarif")
-    json: bool,
+    json: bool = false,
     @cli.Command(help: "Print one JSON object per line", conflicts: "sarif,diff")
-    ndjson: bool,
+    ndjson: bool = false,
     @cli.Command(help: "Print the result as SARIF 2.1.0", conflicts: "diff")
-    sarif: bool,
+    sarif: bool = false,
     @cli.Command(value_name: "FILE", help: "Compare with an earlier --json result and print the changes")
-    diff: Option<str>,
+    diff: Option<str> = .None,
     @cli.Command(value_name: "FILE", help: "Write the result to a file instead of stdout")
-    output: Option<str>,
+    output: Option<str> = .None,
 }
 
 @derive(cli.Command)
@@ -76,7 +77,14 @@ pub struct DiffArgs {
     json: bool,
 }
 
+@derive(Copy, cli.Command)
+@cli.Command(about: "Serve the scanner to AI agents over MCP (stdio)")
+pub struct McpArgs {}
+
 struct FileError { path: str, reason: str }
+
+/// Why a scan produced no report, and the exit code for it.
+struct Failure { code: u8, message: str }
 
 pub struct Request {
     pub targets: Vec<core.Target>,
@@ -185,21 +193,36 @@ priv fn render(report: core.Report, args: ScanArgs) -> str {
     report.text()
 }
 
-priv fn resolve_error(host: str, reason: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("stab: cannot resolve '$host': $reason")
-    EXIT_RESOLVE
-}
-
 priv fn usage_error(message: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("stab: $message")
     EXIT_USAGE
 }
 
+priv fn unresolved(host: str, reason: str) -> Failure {
+    Failure { code: EXIT_RESOLVE, message: "cannot resolve '$host': $reason" }
+}
+
+/// Checks the request, then scans.
+priv fn scan_report(args: ScanArgs) -> core.Report needs { ScanSystem, std.sys.Fs } fails { Failure } {
+    try { scan(request(args)?, !args.no_fingerprint)? } catch {
+        core.BadPorts { text, reason } => fail Failure { code: EXIT_USAGE, message: "invalid ports '$text': $reason" },
+        core.BadTarget { text, reason } => fail Failure { code: EXIT_USAGE, message: "invalid target '$text': $reason" },
+        core.BadSetting { name, min, max } => fail Failure { code: EXIT_USAGE, message: "--$name must be from $min to $max" },
+        engine.Interrupted {} => fail Failure { code: EXIT_PARTIAL, message: "interrupted before scanning" },
+        std.sys.DnsError.NotFound(host) => fail unresolved(host, "no address found"),
+        std.sys.DnsError.TemporaryFailure(host) => fail unresolved(host, "the name server did not answer"),
+        std.sys.DnsError.ServerFailure(host) => fail unresolved(host, "the name server failed"),
+        std.sys.DnsError.InvalidHost(host) => fail unresolved(host, "invalid name"),
+        std.sys.DnsError.OutOfMemory(host) => fail unresolved(host, "out of memory"),
+        std.sys.DnsError.Platform { host, .. } => fail unresolved(host, "the system resolver failed"),
+        std.sys.IoError { kind, .. } => fail Failure { code: EXIT_FAILED, message: "scan failed: ${kind.message()}" },
+    }
+}
+
 pub fn run(args: ScanArgs) -> u8 needs { ScanSystem, std.sys.Fs } {
     try {
-        let req = request(args)?
         let earlier: Option<core.Report> = if args.diff is .Some(path) { .Some(load_report(path)?) } else { .None }
-        let report = scan(req, !args.no_fingerprint)?
+        let report = scan_report(args)?
         let code = result_code(report)
         if earlier is .Some(old) {
             let diff = core.compare(old, report)?
@@ -210,23 +233,15 @@ pub fn run(args: ScanArgs) -> u8 needs { ScanSystem, std.sys.Fs } {
             code
         }
     } catch {
-        core.BadPorts { text, reason } => usage_error("invalid ports '$text': $reason"),
-        core.BadTarget { text, reason } => usage_error("invalid target '$text': $reason"),
-        core.BadSetting { name, min, max } => usage_error("--$name must be from $min to $max"),
+        Failure { code, message } => {
+            std.sys.Stdio.eprintln("stab: $message")
+            code
+        },
+        core.BadPorts { .. } => usage_error("a result has an invalid port list"),
         core.NothingToCompare {} => usage_error("the scans have no targets or ports in common"),
         FileError { path, reason } => usage_error("$path: $reason"),
-        engine.Interrupted {} => {
-            std.sys.Stdio.eprintln("stab: interrupted before scanning")
-            EXIT_PARTIAL
-        },
-        std.sys.DnsError.NotFound(host) => resolve_error(host, "no address found"),
-        std.sys.DnsError.TemporaryFailure(host) => resolve_error(host, "the name server did not answer"),
-        std.sys.DnsError.ServerFailure(host) => resolve_error(host, "the name server failed"),
-        std.sys.DnsError.InvalidHost(host) => resolve_error(host, "invalid name"),
-        std.sys.DnsError.OutOfMemory(host) => resolve_error(host, "out of memory"),
-        std.sys.DnsError.Platform { host, .. } => resolve_error(host, "the system resolver failed"),
         std.sys.IoError { kind, .. } => {
-            std.sys.Stdio.eprintln("stab: scan failed: ${kind.message()}")
+            std.sys.Stdio.eprintln("stab: ${kind.message()}")
             EXIT_FAILED
         },
     }
@@ -253,6 +268,7 @@ pub fn main() -> u8 needs { std.sys.Env, ScanSystem, std.sys.Fs } {
         match command {
             .Scan(args) => run(args),
             .Diff(args) => run_diff(args),
+            .Mcp(_) => run_mcp(),
         }
     }
 }
