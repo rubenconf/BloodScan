@@ -4,24 +4,36 @@ A TCP port scanner written in [Blood](https://github.com/anomalyco/blood). The c
 
 > **Only scan systems you own or are explicitly authorised to test.**
 
-Status: early development. `stab` finds open TCP ports on IPv4 and IPv6 addresses. Hostnames, CIDR ranges and service detection are not implemented yet.
+Status: early development. `stab` finds open TCP ports. Service detection and scan comparison are not implemented yet.
 
 ## Usage
 
 ```sh
-stab scan 127.0.0.1                      # 1000 common ports
-stab scan 127.0.0.1 ::1 -p 22,8000-8100
-stab scan 127.0.0.1 --all --json
+stab scan localhost                       # 1000 common ports
+stab scan 192.168.1.0/28 -p 22,8000-8100
+stab scan --targets-file lab.txt --all --json
 ```
 
 Results go to stdout; the warning and effective settings go to stderr. Run `stab scan --help` for all options.
 
-Limits per run: 256 targets, 900 open connections, 10,000 new connections per second.
+| Profile | Open at once | Per second | Timeout | Retries |
+|---|---|---|---|---|
+| `careful` (default) | 100 | 500 | 1500 ms | 1 |
+| `ctf` | 900 | 5000 | 1000 ms | 1 |
+| `gentle` | 10 | 20 | 3000 ms | 2 |
+
+`--batch`, `--rate`, `--timeout` and `--retries` override the profile. The batch size and timeout adapt below these limits when a network drops packets or answers quickly.
+
+Limits per run: 256 targets, 1,000,000 probes, 900 open connections, 10,000 new connections per second.
+
+A hostname with several addresses is scanned on the first one that answers. Ctrl-C stops new connections and prints partial results; a second Ctrl-C does not wait for open ones.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Scan completed |
+| 0 | Every target was scanned |
+| 1 | Partial scan |
 | 2 | Usage error |
+| 3 | A hostname could not be resolved |
 | 4 | Permission denied |
 | 5 | Network unreachable |
 | 6 | Other scan failure |
@@ -38,6 +50,8 @@ blood check
 blood test
 blood build stab.main -o stab
 ```
+
+Benchmark results are in [BENCHMARKS.md](BENCHMARKS.md); run `python3 bench/bench.py ./stab` to reproduce them.
 
 See [SPIKE.md](SPIKE.md) for what Blood provides and its gaps.
 

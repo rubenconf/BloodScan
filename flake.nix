@@ -80,6 +80,7 @@
                 (mkBlood pkgs archive)
                 pkgs.git
                 pkgs.jq
+                pkgs.python3
               ];
 
               BLOOD_TOOLCHAIN_AUTO = "0";

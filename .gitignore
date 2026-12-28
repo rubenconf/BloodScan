@@ -2,3 +2,4 @@
 /result
 .blood/
 .direnv/
+__pycache__/

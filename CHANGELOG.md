@@ -5,3 +5,6 @@
 - Project skeleton, Nix development shell and CI.
 - `stab scan`: TCP connect scanning of IPv4 and IPv6 addresses, with text and JSON output.
 - Port selection with `-p`, `--top`, `--all` and `--exclude-ports`.
+- Hostnames, CIDR ranges and `--targets-file`.
+- Profiles, retries, adaptive batch size and timeout, and partial results on Ctrl-C.
+- Benchmark script.

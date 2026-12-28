@@ -11,7 +11,7 @@ Checked on Linux x86-64. "Tested" means run in a throwaway program against local
 | Bounded reads | Non-blocking socket, `Poll.wait`, `Net.recv_upto` | Tested with a silent service |
 | Closed ports | `connect_finish` fails with `Other(111)` (`ECONNREFUSED`) | Tested |
 | Fake network | `std.sim.SimNet`, `SimPoll`, `SimClock`, with fault injection | Tested: open, closed, timed out |
-| DNS | `std.sys.Dns.resolve`; `Dns.Memory` for tests | Signature |
+| DNS | `std.sys.Dns.resolve`; `Dns.Memory` for tests | Tested |
 | Addresses | `std.sys.IpAddr`, `SocketAddr` | Tested on loopback |
 | Task scopes | `scope`, `fork`, `with_timeout` | Signature |
 | CLI, JSON | `cli`, `std.json` | CLI tested, JSON signature |
@@ -26,7 +26,7 @@ The engine will use one poll loop with many sockets, not a task per port. Socket
 | `Signals` (Ctrl-C) requires the `.Process` capability | Grant it to the CLI package only |
 | Arguments and `NO_COLOR` require `.Env` | Grant it to the CLI package only |
 | Reading the file-descriptor limit requires FFI | Cap the batch size and shrink it on `EMFILE` |
-| `Dns.resolve` takes no timeout | Test blocking behaviour in Milestone 2 |
+| `Dns.resolve` takes no timeout | Rely on the system resolver's own timeout; Ctrl-C still works |
 | TLS is unaudited, and I found no way to skip certificate verification | Decide in Milestone 3; until then report TLS without certificate details |
 | Binaries built in the Nix shell depend on `/nix/store` | Build releases outside Nix |
 
@@ -35,7 +35,7 @@ The engine will use one poll loop with many sockets, not a task per port. Socket
 | Package | Caps |
 |---|---|
 | `core` | none |
-| `engine` | none; the caller supplies Net, Poll and Clock |
+| `engine` | none; the caller supplies Net, Poll, Clock, Dns and Signals |
 | `stab` (CLI) | Net, Clock, Stdio, Fs, Env, Process |
 
 ## Decisions
