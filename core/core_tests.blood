@@ -40,24 +40,85 @@ test "excluded ports are removed in order" {
     assert without_ports([80, 443, 22], [443, 9]) == [80, 22]
 }
 
-test "targets" {
-    assert parse_targets(["127.0.0.1", "::1", "127.0.0.1"])?.len() == 2
-    for text in ["", "256.0.0.1", "1.2.3", "10.0.0.0/8", "example.com", ":::1"] {
+priv fn addresses(text: str) -> Vec<str> fails { BadTarget } {
+    let out: Vec<str> = []
+    for target in parse_target(text)? {
+        match target {
+            .Address(addr) => out.push(addr.text()),
+            .Name(name) => out.push("name:$name"),
+        }
+    }
+    out
+}
+
+test "single targets" {
+    assert addresses("127.0.0.1")? == ["127.0.0.1"]
+    assert addresses("::1")? == ["::1"]
+    assert addresses("example.com")? == ["name:example.com"]
+    assert addresses("localhost")? == ["name:localhost"]
+}
+
+test "ranges" {
+    assert addresses("10.0.0.5/30")? == ["10.0.0.5", "10.0.0.6"]
+    assert addresses("10.0.0.4/31")? == ["10.0.0.4", "10.0.0.5"]
+    assert addresses("10.0.0.4/32")? == ["10.0.0.4"]
+    assert addresses("255.255.255.255/24")?.len() == 254
+    assert addresses("fd00::5/127")? == ["fd00::4", "fd00::5"]
+    assert addresses("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/120")?.len() == 256
+}
+
+test "bad targets are refused" {
+    for text in ["", "256.0.0.1", "1.2.3", ":::1", "10.0.0.0/23", "10.0.0.0/33", "::/0", "::1/129", "10.0.0.0/", "/24", "1.1.1.1/2/3", "example.com/24", "a b"] {
         assert (try parse_target(text)).is_err()
     }
 }
 
-test "too many targets are refused" {
-    let texts = ["10.0.${i / 256}.${i % 256}" for i in 0u64..257]
-    assert (try parse_targets(texts)).is_err()
+test "target count limits" {
+    assert parse_targets(["10.0.0.0/24", "10.0.1.1", "10.0.1.2"])?.len() == 256
+    assert (try parse_targets(["10.0.0.0/24", "10.0.1.0/29"])).is_err()
+    assert (try parse_targets([])).is_err()
+}
+
+test "target files allow comments and blank lines" {
+    assert target_lines("# lab\n10.0.0.1\n\n  ::1  # router\r\n") == ["10.0.0.1", "::1"]
 }
 
 test "settings limits" {
-    Settings {}.validate()?
-    assert (try Settings { batch: 0 }.validate()).is_err()
-    assert (try Settings { batch: MAX_BATCH + 1 }.validate()).is_err()
-    assert (try Settings { rate: MAX_RATE + 1 }.validate()).is_err()
-    assert (try Settings { timeout_ms: 0 }.validate()).is_err()
+    for profile in [CAREFUL, CTF, GENTLE] { profile.validate()? }
+    assert (try Settings { batch: 0, ..CAREFUL }.validate()).is_err()
+    assert (try Settings { batch: MAX_BATCH + 1, ..CAREFUL }.validate()).is_err()
+    assert (try Settings { rate: MAX_RATE + 1, ..CAREFUL }.validate()).is_err()
+    assert (try Settings { timeout_ms: 0, ..CAREFUL }.validate()).is_err()
+    assert (try Settings { retries: MAX_RETRIES + 1, ..CAREFUL }.validate()).is_err()
+}
+
+test "window shrinks on loss and recovers" {
+    let window = Window.new(100)
+    window.lost()
+    assert window.size() == 50
+    for _ in 0u64..10 { window.lost() }
+    assert window.size() == 8
+    for _ in 0u64..200 { window.answered() }
+    assert window.size() == 100
+}
+
+test "window never grows past what the system allowed" {
+    let window = Window.new(100)
+    window.exhausted(30)
+    for _ in 0u64..200 { window.answered() }
+    assert window.size() == 30
+    window.exhausted(0)
+    assert window.size() == 1
+}
+
+test "timeouts follow the round trip within limits" {
+    let rtt = Rtt.new()
+    assert rtt.timeout_ns(1_500_000_000) == 1_500_000_000
+    for _ in 0u64..50 { rtt.observe(1_000_000) }
+    assert rtt.timeout_ns(1_500_000_000) == 100_000_000
+    for _ in 0u64..50 { rtt.observe(400_000_000) }
+    assert rtt.timeout_ns(1_500_000_000) >= 400_000_000
+    assert rtt.timeout_ns(200_000_000) == 200_000_000
 }
 
 test "pacer never exceeds its rate by more than the catch-up burst" (seed: u64, mut tape: std.Tape) {
@@ -66,7 +127,10 @@ test "pacer never exceeds its rate by more than the catch-up burst" (seed: u64, 
     let taken: u64 = 0
     for _ in 0u64..200 {
         now += tape.pick(50_000_000)
-        while pacer.take(now) { taken += 1 }
+        while pacer.ready(now) {
+            pacer.advance(now)
+            taken += 1
+        }
         assert taken <= now / 1_000_000 + 1
     }
 }
@@ -74,23 +138,36 @@ test "pacer never exceeds its rate by more than the catch-up burst" (seed: u64, 
 test "pacer limits the burst after a stall" {
     let pacer = Pacer.new(1000, 0)
     let taken: u64 = 0
-    while pacer.take(5_000_000_000) { taken += 1 }
+    while pacer.ready(5_000_000_000) {
+        pacer.advance(5_000_000_000)
+        taken += 1
+    }
     assert taken == 21
     assert pacer.wait_ns(5_000_000_000) == 1_000_000
 }
 
 priv fn sample() -> Report {
     Report {
-        settings: Settings {},
+        settings: CAREFUL,
+        complete: true,
         elapsed_ms: 12,
-        hosts: [HostResult { address: "127.0.0.1", open: [OpenPort { port: 22 }, OpenPort { port: 80 }], closed: 7, filtered: 1 }],
+        hosts: [HostResult { target: "localhost", address: "127.0.0.1", open: [OpenPort { port: 22 }, OpenPort { port: 80 }], closed: 7, filtered: 1 }],
     }
 }
 
 test "text report" {
-    assert sample().text() == "127.0.0.1\n  22/tcp open\n  80/tcp open\n  2 open, 7 closed, 1 filtered\n\nFinished in 12 ms\n"
+    assert sample().text() == "localhost (127.0.0.1)\n  22/tcp open\n  80/tcp open\n  2 open, 7 closed, 1 filtered\n\nFinished in 12 ms\n"
 }
 
 test "JSON report round-trips" {
     assert std.json.decode<Report>(sample().json())? == sample()
+}
+
+test "host errors round-trip" {
+    let report = sample()
+    report.complete = false
+    report.hosts[0].error = .Some(.Unreachable)
+    assert std.json.decode<Report>(report.json())? == report
+    assert report.text().contains("network unreachable")
+    assert report.text().contains("Incomplete")
 }

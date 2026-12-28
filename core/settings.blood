@@ -4,13 +4,20 @@ pub const MAX_BATCH: u64 = 900
 pub const MAX_RATE: u64 = 10_000
 pub const MIN_TIMEOUT_MS: u64 = 50
 pub const MAX_TIMEOUT_MS: u64 = 10_000
+pub const MAX_RETRIES: u64 = 5
+pub const MAX_PROBES: u64 = 1_000_000
 
 @derive(Copy, Eq, Show, std.Json)
 pub struct Settings {
-    pub batch: u64 = 100,
-    pub rate: u64 = 500,
-    pub timeout_ms: u64 = 1500,
+    pub batch: u64,
+    pub rate: u64,
+    pub timeout_ms: u64,
+    pub retries: u64,
 }
+
+pub const CAREFUL: Settings = Settings { batch: 100, rate: 500, timeout_ms: 1500, retries: 1 }
+pub const CTF: Settings = Settings { batch: 900, rate: 5000, timeout_ms: 1000, retries: 1 }
+pub const GENTLE: Settings = Settings { batch: 10, rate: 20, timeout_ms: 3000, retries: 2 }
 
 @derive(Eq, Show)
 pub struct BadSetting { pub name: str, pub min: u64, pub max: u64 }
@@ -23,4 +30,5 @@ pub fn Settings.validate(s: Settings) fails { BadSetting } {
     check_range("batch", s.batch, 1, MAX_BATCH)?
     check_range("rate", s.rate, 1, MAX_RATE)?
     check_range("timeout", s.timeout_ms, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)?
+    check_range("retries", s.retries, 0, MAX_RETRIES)?
 }

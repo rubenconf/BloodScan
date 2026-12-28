@@ -11,11 +11,12 @@ pub fn Pacer.new(per_second: u64, now_ns: u64) -> Pacer {
     Pacer { interval_ns: 1_000_000_000 / per_second, next_ns: now_ns }
 }
 
-pub fn Pacer.take(mut p: Pacer, now_ns: u64) -> bool {
-    if now_ns < p.next_ns { return false }
+pub fn Pacer.ready(p: Pacer, now_ns: u64) -> bool { now_ns >= p.next_ns }
+
+/// Books one event at `now_ns`.
+pub fn Pacer.advance(mut p: Pacer, now_ns: u64) {
     let earliest = if now_ns > MAX_CATCH_UP_NS { now_ns - MAX_CATCH_UP_NS } else { 0 }
     p.next_ns = std.num.max(p.next_ns, earliest) + p.interval_ns
-    true
 }
 
 pub fn Pacer.wait_ns(p: Pacer, now_ns: u64) -> u64 {

@@ -5,22 +5,73 @@ pub const MAX_TARGETS: u64 = 256
 @derive(Eq, Show)
 pub struct BadTarget { pub text: str, pub reason: str }
 
-pub fn parse_target(text: str) -> std.sys.IpAddr fails { BadTarget } {
-    try { std.sys.IpAddr.parse(text)? } catch {
-        std.Malformed { .. } => fail BadTarget { text: text.clone(), reason: "expected an IPv4 or IPv6 address" },
+pub enum Target {
+    Address(std.sys.IpAddr)
+    Name(str)
+}
+
+/// An address to scan and the target it came from.
+pub struct Host { pub target: str, pub addr: std.sys.IpAddr }
+
+priv fn bad(text: str, reason: str) -> BadTarget { BadTarget { text: text.clone(), reason: reason.clone() } }
+
+/// The usable addresses in a range. IPv4 network and broadcast addresses are left out.
+priv fn parse_range(text: str, base: str, prefix: str) -> Vec<Target> fails { BadTarget } {
+    let addr = try { std.sys.IpAddr.parse(base)? } catch { std.Malformed { .. } => fail bad(text, "expected ADDRESS/PREFIX") }
+    let bits: u64 = if addr is .V4(_) { 32 } else { 128 }
+    let length = std.num.parse_u64(prefix) ?? 999
+    if length > bits { fail bad(text, "the prefix must be from 0 to $bits") }
+    if bits - length > 8 { fail bad(text, "the limit is $MAX_TARGETS addresses, so use /${bits - 8} or longer") }
+    let size = 1u64 << (bits - length)
+    match addr {
+        .V4(ip) => {
+            let first = ip.bits().to_u64() / size * size
+            let skip: u64 = if size > 2 { 1 } else { 0 }
+            [.Address(.V4(std.sys.Ipv4Addr.from_bits((first + i).to_u32()))) for i in skip..size - skip]
+        },
+        .V6(ip) => {
+            let first = ip.lo / size * size
+            [.Address(.V6(std.sys.Ipv6Addr { hi: ip.hi, lo: first + i })) for i in 0..size]
+        },
     }
 }
 
-/// Parses targets, dropping duplicates.
-pub fn parse_targets(texts: Vec<str>) -> Vec<std.sys.IpAddr> fails { BadTarget } {
-    let targets: Vec<std.sys.IpAddr> = []
-    for text in texts {
-        let target = parse_target(text)?
-        if !targets.contains(target) { targets.push(target) }
+priv fn is_numeric(label: str) -> bool {
+    for i in 0..label.len() {
+        if label.byte(i) < '0' || label.byte(i) > '9' { return false }
     }
-    if targets.is_empty() { fail BadTarget { text: "", reason: "expected at least one address" } }
-    if targets.len() > MAX_TARGETS {
-        fail BadTarget { text: "${targets.len()} targets", reason: "the limit is $MAX_TARGETS per run" }
+    !label.is_empty()
+}
+
+pub fn parse_target(text: str) -> Vec<Target> fails { BadTarget } {
+    if text.contains("/") {
+        let parts = text.split("/")
+        if parts.len() != 2 { fail bad(text, "expected ADDRESS/PREFIX") }
+        return parse_range(text, parts[0], parts[1])?
+    }
+    if (try std.sys.IpAddr.parse(text)) is .Ok(addr) { return [.Address(addr)] }
+    let labels = text.split(".")
+    if text.contains(":") || is_numeric(labels[labels.len() - 1]) { fail bad(text, "invalid IP address") }
+    try { std.sys.dns_validate_host(text)? } catch { _ => fail bad(text, "invalid hostname") }
+    [.Name(text.clone())]
+}
+
+pub fn parse_targets(texts: Vec<str>) -> Vec<Target> fails { BadTarget } {
+    let targets: Vec<Target> = []
+    for text in texts {
+        for target in move parse_target(text)? { targets.push(target) }
+        if targets.len() > MAX_TARGETS { fail bad(text, "the limit is $MAX_TARGETS targets per run") }
+    }
+    if targets.is_empty() { fail bad("", "expected at least one target") }
+    targets
+}
+
+/// The targets in a file: one per line, with `#` comments.
+pub fn target_lines(text: str) -> Vec<str> {
+    let targets: Vec<str> = []
+    for line in text.lines() {
+        let target = line.split("#")[0].trim()
+        if !target.is_empty() { targets.push(target.clone()) }
     }
     targets
 }

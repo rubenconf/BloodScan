@@ -1,0 +1,47 @@
+namespace core
+
+const MIN_WINDOW: u64 = 8
+const MIN_TIMEOUT_NS: u64 = 100_000_000
+
+/// The number of connections allowed in flight. It halves on packet loss and
+/// recovers by one for each answer.
+@derive(Copy)
+pub struct Window { priv size: u64, priv max: u64 }
+
+pub fn Window.new(max: u64) -> Window { Window { size: max, max } }
+
+pub fn Window.size(w: Window) -> u64 { w.size }
+
+pub fn Window.answered(mut w: Window) { w.size = std.num.min(w.size + 1, w.max) }
+
+pub fn Window.lost(mut w: Window) {
+    w.size = std.num.max(w.size / 2, std.num.min(MIN_WINDOW, w.max))
+}
+
+/// The system refused another socket with `in_flight` open.
+pub fn Window.exhausted(mut w: Window, in_flight: u64) {
+    w.max = std.num.max(in_flight, 1)
+    w.size = std.num.min(w.size, w.max)
+}
+
+/// Round-trip estimate for one host, smoothed as in RFC 6298.
+@derive(Copy)
+pub struct Rtt { priv smoothed_ns: u64 = 0, priv variation_ns: u64 = 0 }
+
+pub fn Rtt.new() -> Rtt { Rtt {} }
+
+pub fn Rtt.observe(mut r: Rtt, sample_ns: u64) {
+    if r.smoothed_ns == 0 {
+        r.smoothed_ns = std.num.max(sample_ns, 1)
+        r.variation_ns = sample_ns / 2
+        return
+    }
+    let gap = if sample_ns > r.smoothed_ns { sample_ns - r.smoothed_ns } else { r.smoothed_ns - sample_ns }
+    r.variation_ns = (r.variation_ns * 3 + gap) / 4
+    r.smoothed_ns = std.num.max((r.smoothed_ns * 7 + sample_ns) / 8, 1)
+}
+
+pub fn Rtt.timeout_ns(r: Rtt, max_ns: u64) -> u64 {
+    if r.smoothed_ns == 0 { return max_ns }
+    std.num.min(std.num.max(r.smoothed_ns + r.variation_ns * 4, MIN_TIMEOUT_NS), max_ns)
+}
