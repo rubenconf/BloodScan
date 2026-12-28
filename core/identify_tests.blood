@@ -1,0 +1,91 @@
+namespace core
+
+priv fn name_of(probe: Probe, port: u16, answer: [u8]) -> str {
+    let .Some(service) = identify(probe, port, answer) else { return "unknown" }
+    if service.detail.is_empty() { service.name.clone() } else { "${service.name}: ${service.detail}" }
+}
+
+test "greetings" {
+    assert name_of(.Listen, 2222, b"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3\r\n") == "ssh: OpenSSH_9.6p1 Ubuntu-3"
+    assert name_of(.Listen, 25, b"220 mail.test ESMTP Postfix\r\n") == "smtp: mail.test ESMTP Postfix"
+    assert name_of(.Listen, 21, b"220 (vsFTPd 3.0.5)\r\n") == "ftp: (vsFTPd 3.0.5)"
+    assert name_of(.Listen, 110, b"+OK Dovecot ready.\r\n") == "pop3: Dovecot ready."
+    assert name_of(.Listen, 143, b"* OK [CAPABILITY IMAP4rev1] ready\r\n") == "imap: [CAPABILITY IMAP4rev1] ready"
+    assert name_of(.Tls, 443, b"SSH-2.0-dropbear\r\n") == "ssh: dropbear"
+}
+
+test "an ambiguous greeting is only named on a matching port" {
+    assert identify(.Listen, 21, b"220 ready\r\n") == .Some(Service { name: "ftp", detail: "ready", rule: "220-on-ftp-port", confidence: .Medium })
+    assert name_of(.Listen, 4000, b"220 ready\r\n") == "unknown"
+}
+
+test "databases" {
+    assert name_of(.Listen, 3306, b"\x4a\x00\x00\x00\x0a8.0.36\x00\x08\x00") == "mysql: 8.0.36"
+    assert name_of(.Listen, 3306, b"\x45\x00\x00\x00\xff\x6a\x04Host is not allowed to connect to this MySQL server") == "mysql"
+    assert name_of(.Redis, 6379, b"+PONG\r\n") == "redis"
+    assert name_of(.Redis, 6379, b"-NOAUTH Authentication required.\r\n") == "redis: password required"
+    assert name_of(.Http, 7000, b"-ERR unknown command 'HEAD'\r\n") == "redis"
+    assert name_of(.Postgres, 5432, b"S") == "postgresql: TLS supported"
+    assert name_of(.Postgres, 5432, b"N") == "postgresql"
+}
+
+test "HTTP" {
+    assert name_of(.Http, 80, b"HTTP/1.1 200 OK\r\nDate: x\r\nserver: nginx/1.24.0\r\n\r\n") == "http: nginx/1.24.0"
+    assert name_of(.Http, 80, b"HTTP/1.0 404 Not Found\r\n\r\n") == "http"
+    assert name_of(.Tls, 80, b"HTTP/1.1 400 Bad Request\r\n\r\n") == "unknown"
+}
+
+test "DNS" {
+    assert name_of(.Dns, 53, b"\x00\x0c\x73\x74\x81\x80\x00\x01\x00\x00\x00\x00\x00\x00") == "dns"
+    assert name_of(.Dns, 53, b"\x00\x0c\x00\x00\x81\x80\x00\x01\x00\x00\x00\x00\x00\x00") == "unknown"
+}
+
+priv fn server_hello(extensions: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x16\x03\x03\x00\x00\x02\x00\x00\x00\x03\x03")
+    for _ in 0u64..32 { out.push_byte(7) }
+    out.push_bytes(b"\x00\x13\x01\x00")
+    out.push_u16_be(extensions.len().to_u16())
+    out.push_bytes(extensions)
+    out
+}
+
+test "TLS" {
+    assert name_of(.Tls, 443, server_hello(b"\x00\x2b\x00\x02\x03\x04")) == "tls: TLS 1.3"
+    assert name_of(.Tls, 443, server_hello(b"\x00\x17\x00\x00")) == "tls: TLS 1.2"
+    assert name_of(.Tls, 443, b"\x15\x03\x01\x00\x02\x02\x28") == "tls"
+}
+
+test "silence is never named" {
+    for probe in [Probe.Listen, .Tls, .Http, .Redis, .Postgres, .Dns] {
+        assert identify(probe, 22, []) is .None
+        assert !is_complete(probe, [])
+    }
+}
+
+test "banners are escaped and shortened" {
+    assert banner(b"a\\b\r\n\x1b[31m\xff") == "a\\\\b\\r\\n\\x1b[31m\\xff"
+    let long: Vec<u8> = Vec.filled(5000, 'x')
+    assert banner(long).len() == 259
+}
+
+test "hostile answers never crash or leak control characters" (seed: u64, mut tape: std.Tape) {
+    let starts = ["", "SSH-", "SSH-2.0", "220", "+OK", "* OK", "HTTP/1.1 ", "-ERR", "server:"]
+    for _ in 0u64..60 {
+        let answer = std.bytes.Bytes.new()
+        if tape.pick(3) == 0 { answer.push_bytes(server_hello(b"\x00\x2b\x00\x02\x03\x04")) }
+        if tape.pick(3) == 0 { answer.push_bytes(b"\x4a\x00\x00\x00\x0a8") }
+        answer.push_str(starts[tape.pick(starts.len())])
+        for _ in 0..tape.pick(60) { answer.push_byte(tape.pick(256).to_u8()) }
+        let bytes = answer.into_vec()
+        let cut = bytes.slice(0, tape.pick(bytes.len() + 1))
+        for i in 0..banner(cut).len() { assert is_printable(banner(cut).byte(i)) }
+        for probe in [Probe.Listen, .Tls, .Http, .Redis, .Postgres, .Dns] {
+            let _ = is_complete(probe, cut)
+            if identify(probe, 25, cut) is .Some(service) {
+                assert service.detail.len() <= MAX_DETAIL
+                for i in 0..service.detail.len() { assert is_printable(service.detail.byte(i)) }
+            }
+        }
+    }
+}

@@ -1,0 +1,200 @@
+namespace core
+
+const MAX_BANNER: u64 = 256
+const MAX_DETAIL: u64 = 80
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Confidence { High, Medium }
+
+@derive(Eq, Show, std.Json)
+pub struct Service {
+    pub name: str,
+    pub detail: str = "",
+    pub rule: str,
+    pub confidence: Confidence,
+}
+
+priv fn is_printable(byte: u8) -> bool { byte >= ' ' && byte <= '~' }
+
+/// The start of an answer as printable ASCII, with other bytes escaped.
+pub fn banner(answer: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in answer[..std.num.min(answer.len(), MAX_BANNER)] {
+        if byte == '\\' {
+            out.push_str("\\\\")
+        } else if is_printable(byte) {
+            out.push_byte(byte)
+        } else if byte == '\r' {
+            out.push_str("\\r")
+        } else if byte == '\n' {
+            out.push_str("\\n")
+        } else {
+            out.push_str("\\x")
+            out.push_byte(hex_digit(byte >> 4))
+            out.push_byte(hex_digit(byte & 15))
+        }
+    }
+    if answer.len() > MAX_BANNER { out.push_str("...") }
+    out.to_str() ?? ""
+}
+
+priv fn hex_digit(value: u8) -> u8 { if value < 10 { '0' + value } else { 'a' + (value - 10) } }
+
+/// The answer with every byte outside printable ASCII and newlines replaced,
+/// so that it can be sliced and searched as text.
+priv fn ascii(answer: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(answer.len())
+    for byte in answer { out.push_byte(if is_printable(byte) || byte == '\n' { byte } else { ' ' }) }
+    out.to_str() ?? ""
+}
+
+priv fn found(name: str, detail: str, rule: str, confidence: Confidence) -> Option<Service> {
+    let text = detail.trim()
+    .Some(Service {
+        name: name.clone(),
+        detail: text[..std.num.min(text.len(), MAX_DETAIL)].clone(),
+        rule: rule.clone(),
+        confidence,
+    })
+}
+
+priv fn number_be(bytes: [u8], at: u64, count: u64) -> u64 {
+    let value: u64 = 0
+    for i in at..at + count { value = (value << 8) | bytes[i].to_u64() }
+    value
+}
+
+priv fn greeting(text: str, port: u16) -> Option<Service> {
+    let line = text.split("\n")[0]
+    let upper = std.text.ascii_upper_str(line)
+    if line.starts_with("SSH-") {
+        let parts = line.split("-")
+        if parts.len() < 3 { return .None }
+        return found("ssh", line[parts[0].len() + parts[1].len() + 2..], "ssh-version", .High)
+    }
+    if line.starts_with("220") {
+        let detail = if line.len() > 4 { line[4..] } else { "" }
+        if upper.contains("SMTP") { return found("smtp", detail, "smtp-greeting", .High) }
+        if upper.contains("FTP") { return found("ftp", detail, "ftp-greeting", .High) }
+        if port == 21 { return found("ftp", detail, "220-on-ftp-port", .Medium) }
+        if port == 25 || port == 587 { return found("smtp", detail, "220-on-smtp-port", .Medium) }
+        return .None
+    }
+    if line.starts_with("+OK") {
+        return found("pop3", line[3..], "pop3-greeting", if upper.contains("POP") { .High } else { .Medium })
+    }
+    if line.starts_with("* OK") {
+        return found("imap", line[4..], "imap-greeting", if upper.contains("IMAP") { .High } else { .Medium })
+    }
+    .None
+}
+
+priv fn mysql(answer: [u8]) -> Option<Service> {
+    if answer.len() < 7 || answer[2] != 0 || answer[3] != 0 { return .None }
+    if answer[4] == 10 && answer[5] >= '0' && answer[5] <= '9' {
+        for end in 5..answer.len() {
+            if answer[end] == 0 { return found("mysql", ascii(answer[5..end]), "mysql-handshake", .High) }
+            if !is_printable(answer[end]) { return .None }
+        }
+    }
+    let text = ascii(answer)
+    if answer[4] == 255 && (text.contains("MySQL") || text.contains("MariaDB")) { return found("mysql", "", "mysql-error", .High) }
+    .None
+}
+
+priv fn tls(answer: [u8]) -> Option<Service> {
+    if answer.len() < 6 || answer[1] != 3 || answer[2] > 4 { return .None }
+    if answer[0] == 21 && number_be(answer, 3, 2) == 2 { return found("tls", "", "tls-alert", .High) }
+    if answer[0] != 22 || answer[5] != 2 { return .None }
+    found("tls", tls_version(answer), "tls-server-hello", .High)
+}
+
+/// The version in a ServerHello, or nothing if it is cut short.
+priv fn tls_version(answer: [u8]) -> str {
+    if answer.len() < 44 { return "" }
+    let at = 44 + answer[43].to_u64() + 3
+    if answer.len() >= at + 2 {
+        let end = std.num.min(at + 2 + number_be(answer, at, 2), answer.len())
+        at += 2
+        while at + 4 <= end {
+            let size = number_be(answer, at + 2, 2)
+            if number_be(answer, at, 2) == 43 && size == 2 && at + 6 <= end {
+                return if number_be(answer, at + 4, 2) == 0x0304 { "TLS 1.3" } else { "" }
+            }
+            at += 4 + size
+        }
+    }
+    match number_be(answer, 9, 2) {
+        0x0303 => "TLS 1.2",
+        0x0302 => "TLS 1.1",
+        0x0301 => "TLS 1.0",
+        _ => "",
+    }
+}
+
+priv fn http(text: str) -> Option<Service> {
+    if !text.starts_with("HTTP/1.") && !text.starts_with("HTTP/2") { return .None }
+    for line in text.split("\n") {
+        if std.text.ascii_lower_str(line).starts_with("server:") { return found("http", line[7..], "http-status", .High) }
+    }
+    found("http", "", "http-status", .High)
+}
+
+priv fn redis(text: str) -> Option<Service> {
+    if text.starts_with("+PONG") { return found("redis", "", "redis-pong", .High) }
+    if text.starts_with("-NOAUTH") { return found("redis", "password required", "redis-noauth", .High) }
+    if text.starts_with("-DENIED Redis") { return found("redis", "protected mode", "redis-denied", .High) }
+    if text.starts_with("-ERR unknown command") { return found("redis", "", "redis-error", .Medium) }
+    .None
+}
+
+priv fn postgres(answer: [u8]) -> Option<Service> {
+    if answer.len() == 1 && answer[0] == 'S' { return found("postgresql", "TLS supported", "postgres-ssl-reply", .Medium) }
+    if answer.len() == 1 && answer[0] == 'N' { return found("postgresql", "", "postgres-ssl-reply", .Medium) }
+    if answer.len() > 1 && answer[0] == 'E' && ascii(answer).contains("FATAL") { return found("postgresql", "", "postgres-error", .High) }
+    .None
+}
+
+priv fn dns(answer: [u8]) -> Option<Service> {
+    if answer.len() < 14 || number_be(answer, 2, 2) != DNS_ID.to_u64() || answer[4] < 128 { return .None }
+    found("dns", "", "dns-response", .High)
+}
+
+/// Names the service behind an answer, or nothing when no rule matches.
+pub fn identify(probe: Probe, port: u16, answer: [u8]) -> Option<Service> {
+    let text = ascii(answer)
+    let specific: Option<Service> = match probe {
+        .Listen => .None,
+        .Tls => tls(answer),
+        .Http => http(text),
+        .Redis => .None,
+        .Postgres => postgres(answer),
+        .Dns => dns(answer),
+    }
+    if specific is .Some(_) { return specific }
+    let greeted = greeting(text, port)
+    if greeted is .Some(_) { return greeted }
+    let database = mysql(answer)
+    if database is .Some(_) { return database }
+    if probe is .Listen { .None } else { redis(text) }
+}
+
+/// Whether waiting for more of this answer is pointless.
+pub fn is_complete(probe: Probe, answer: [u8]) -> bool {
+    if answer.is_empty() { return false }
+    if answer.len() >= MAX_ANSWER { return true }
+    match probe {
+        .Http => ascii_ends_headers(answer),
+        .Postgres => true,
+        .Dns => answer.len() >= 2 && answer.len() >= 2 + number_be(answer, 0, 2),
+        .Tls if answer[0] == 21 || answer[0] == 22 => answer.len() >= 5 && answer.len() >= 5 + number_be(answer, 3, 2),
+        _ => answer[answer.len() - 1] == '\n' || mysql(answer) is .Some(_),
+    }
+}
+
+priv fn ascii_ends_headers(answer: [u8]) -> bool {
+    for i in 3..std.num.max(answer.len(), 3) {
+        if answer[i] == '\n' && answer[i - 1] == '\r' && answer[i - 2] == '\n' { return true }
+    }
+    false
+}

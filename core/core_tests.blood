@@ -149,14 +149,15 @@ test "pacer limits the burst after a stall" {
 priv fn sample() -> Report {
     Report {
         settings: CAREFUL,
+        fingerprint: true,
         complete: true,
         elapsed_ms: 12,
-        hosts: [HostResult { target: "localhost", address: "127.0.0.1", open: [OpenPort { port: 22 }, OpenPort { port: 80 }], closed: 7, filtered: 1 }],
+        hosts: [HostResult { target: "localhost", address: "127.0.0.1", open: [OpenPort { port: 22, service: identify(.Listen, 22, b"SSH-2.0-OpenSSH_9.6\r\n") }, OpenPort { port: 80 }], closed: 7, filtered: 1 }],
     }
 }
 
 test "text report" {
-    assert sample().text() == "localhost (127.0.0.1)\n  22/tcp open\n  80/tcp open\n  2 open, 7 closed, 1 filtered\n\nFinished in 12 ms\n"
+    assert sample().text() == "localhost (127.0.0.1)\n  22/tcp open  ssh  OpenSSH_9.6\n  80/tcp open  unknown\n  2 open, 7 closed, 1 filtered\n\nFinished in 12 ms\n"
 }
 
 test "JSON report round-trips" {

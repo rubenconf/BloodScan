@@ -1,0 +1,70 @@
+namespace core
+
+pub const MAX_ANSWER: u64 = 2048
+
+/// What to send to learn which service is listening. `Listen` sends nothing.
+@derive(Copy, Eq, Show)
+pub enum Probe { Listen, Tls, Http, Redis, Postgres, Dns }
+
+const DNS_ID: u16 = 0x7374
+
+/// The probes for a port, most likely first.
+pub fn probes_for(port: u16) -> Vec<Probe> {
+    match port {
+        53 => [.Dns, .Listen],
+        80 | 8000 | 8080 => [.Http, .Listen, .Tls],
+        443 | 465 | 636 | 853 | 993 | 995 | 8443 => [.Tls, .Listen, .Http],
+        5432 => [.Postgres, .Listen],
+        6379 => [.Redis, .Listen],
+        _ => [.Listen, .Tls, .Http],
+    }
+}
+
+/// A TLS 1.2 and 1.3 ClientHello. The handshake is never completed, so the
+/// random and key share are fixed.
+priv fn client_hello() -> std.bytes.Bytes {
+    let extensions = std.bytes.Bytes.new()
+    extensions.push_bytes(b"\x00\x2b\x00\x05\x04\x03\x04\x03\x03")
+    extensions.push_bytes(b"\x00\x0a\x00\x06\x00\x04\x00\x1d\x00\x17")
+    extensions.push_bytes(b"\x00\x0b\x00\x02\x01\x00")
+    extensions.push_bytes(b"\x00\x0d\x00\x10\x00\x0e\x04\x03\x08\x04\x04\x01\x05\x03\x08\x05\x05\x01\x08\x07")
+    extensions.push_bytes(b"\x00\x33\x00\x26\x00\x24\x00\x1d\x00\x20")
+    for i in 0u64..32 { extensions.push_byte((i + 1).to_u8()) }
+
+    let hello = std.bytes.Bytes.new()
+    hello.push_u16_be(0x0303)
+    for i in 0u64..32 { hello.push_byte((i + 33).to_u8()) }
+    hello.push_byte(0)
+    hello.push_bytes(b"\x00\x14\x13\x01\x13\x02\x13\x03\xc0\x2b\xc0\x2f\xc0\x2c\xc0\x30\xcc\xa9\xcc\xa8\x00\x2f")
+    hello.push_bytes(b"\x01\x00")
+    hello.push_u16_be(extensions.len().to_u16())
+    hello.push_bytes(extensions)
+
+    let record = std.bytes.Bytes.new()
+    record.push_bytes(b"\x16\x03\x01")
+    record.push_u16_be((hello.len() + 4).to_u16())
+    record.push_byte(1)
+    record.push_u24_be(hello.len().to_u32())
+    record.push_bytes(hello)
+    record
+}
+
+/// A query for the root name servers.
+priv fn dns_query() -> std.bytes.Bytes {
+    let query = std.bytes.Bytes.new()
+    query.push_u16_be(17)
+    query.push_u16_be(DNS_ID)
+    query.push_bytes(b"\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x01")
+    query
+}
+
+pub fn Probe.request(p: Probe) -> std.bytes.Bytes {
+    match p {
+        .Listen => std.bytes.Bytes.new(),
+        .Tls => client_hello(),
+        .Http => std.bytes.Bytes.from_vec(std.bytes.of_str("HEAD / HTTP/1.0\r\n\r\n")),
+        .Redis => std.bytes.Bytes.from_vec(std.bytes.of_str("PING\r\n")),
+        .Postgres => std.bytes.Bytes.from_vec(b"\x00\x00\x00\x08\x04\xd2\x16\x2f"),
+        .Dns => dns_query(),
+    }
+}

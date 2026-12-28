@@ -1,7 +1,11 @@
 namespace core
 
-@derive(Copy, Eq, Show, std.Json)
-pub struct OpenPort { pub port: u16 }
+@derive(Eq, Show, std.Json)
+pub struct OpenPort {
+    pub port: u16,
+    pub service: Option<Service> = .None,
+    pub banner: Option<str> = .None,
+}
 
 /// Why a host could not be scanned from this machine.
 @derive(Copy, Eq, Show, std.Json)
@@ -21,6 +25,7 @@ pub struct HostResult {
 pub struct Report {
     pub version: u64 = 1,
     pub settings: Settings,
+    pub fingerprint: bool,
     pub complete: bool,
     pub elapsed_ms: u64,
     pub hosts: Vec<HostResult>,
@@ -38,7 +43,11 @@ pub fn Report.text(r: Report) -> str {
         out.push(host.target)
         if host.target != host.address { out.push(" (${host.address})") }
         out.push("\n")
-        for entry in host.open { out.push("  ${entry.port}/tcp open\n") }
+        for entry in host.open {
+            out.push("  ${entry.port}/tcp open")
+            if r.fingerprint { out.push(describe_service(entry)) }
+            out.push("\n")
+        }
         match host.error {
             .Some(.Unreachable) => out.push("  network unreachable\n"),
             .Some(.Denied) => out.push("  permission denied\n"),
@@ -49,6 +58,11 @@ pub fn Report.text(r: Report) -> str {
     out.push(if r.complete { "Finished" } else { "Incomplete: stopped" })
     out.push(" in ${r.elapsed_ms} ms\n")
     out
+}
+
+priv fn describe_service(entry: OpenPort) -> str {
+    let .Some(service) = entry.service else { return "  unknown" }
+    if service.detail.is_empty() { "  ${service.name}" } else { "  ${service.name}  ${service.detail}" }
 }
 
 pub fn describe(s: Settings, hosts: u64, ports: u64) -> str {
