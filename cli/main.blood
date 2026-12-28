@@ -1,6 +1,6 @@
 namespace stab
 
-pub const VERSION: str = "0.0.0"
+pub const VERSION: str = "0.1.0"
 const WARNING: str = "Only scan systems you own or are explicitly authorised to test."
 
 const EXIT_PARTIAL: u8 = 1
