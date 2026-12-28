@@ -1,0 +1,97 @@
+namespace engine
+
+bundle RealNet = { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks }
+
+const QUICK: core.Settings = core.Settings { batch: 100, rate: 10_000, timeout_ms: 300, retries: 0 }
+
+/// Answers each connection until cancelled. An empty greeting waits for a request first.
+priv fn serve(listener: std.os.Fd, greeting: str, reply: str) needs { std.sys.Net } {
+    while (try std.sys.Net.accept(listener)) is .Ok(client) {
+        defer std.sys.Net.close_quiet(move client)
+        let sent: Option<()> = try {
+            if greeting.is_empty() {
+                let request = std.bytes.Bytes.new()
+                let _ = std.sys.Net.recv(client, mut request)?
+                std.sys.Net.send(client, reply)?
+            } else {
+                std.sys.Net.send(client, greeting)?
+            }
+        }
+        if sent is .None { continue }
+    }
+}
+
+/// Runs a one-service server on localhost and identifies it.
+priv fn identify_server(greeting: str, reply: str) -> core.OpenPort
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    let results: Vec<core.HostResult> = [core.HostResult { target: "127.0.0.1", address: "127.0.0.1", open: [core.OpenPort { port }] }]
+    let hosts: Vec<core.Host> = [host("127.0.0.1")?]
+    scope {
+        let server = fork { serve(listener, greeting, reply) }
+        let done = try fingerprint(mut results, hosts, QUICK)
+        server.cancel()
+        assert done?
+    }
+    results[0].open[0].clone()
+}
+
+priv fn name_of(entry: core.OpenPort) -> str {
+    let .Some(service) = entry.service else { return "unknown" }
+    "${service.name} ${service.detail}"
+}
+
+test "real servers that speak first" {
+    provide { RealNet } {
+        assert name_of(identify_server("SSH-2.0-OpenSSH_9.6\r\n", "")?) == "ssh OpenSSH_9.6"
+        assert name_of(identify_server("220 mail.test ESMTP\r\n", "")?) == "smtp mail.test ESMTP"
+    }
+}
+
+test "real servers that wait for a request" {
+    provide { RealNet } {
+        let http = identify_server("", "HTTP/1.0 200 OK\r\nServer: lab/1.0\r\n\r\n")?
+        assert name_of(http) == "http lab/1.0"
+        assert http.banner == .Some("HTTP/1.0 200 OK\\r\\nServer: lab/1.0\\r\\n\\r\\n")
+        assert name_of(identify_server("", "-ERR unknown command 'HEAD'\r\n")?) == "redis "
+    }
+}
+
+test "an unrecognised answer is kept as evidence only" {
+    provide { RealNet } {
+        let entry = identify_server("hello\x07\n", "")?
+        assert name_of(entry) == "unknown"
+        assert entry.banner == .Some("hello\\x07\\n")
+    }
+}
+
+test "a silent service stays unknown and respects the deadline" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(4000), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let results: Vec<core.HostResult> = [core.HostResult { target: "a", address: "a", open: [core.OpenPort { port: 4000 }] }]
+        assert fingerprint(mut results, [host("127.0.0.1")?], QUICK)?
+        assert results[0].open[0] == core.OpenPort { port: 4000 }
+        assert std.sys.Clock.now() < 1_000_000_000
+    }
+}
+
+test "a port that closes after the scan stays listed as unknown" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
+        let results: Vec<core.HostResult> = [core.HostResult { target: "a", address: "a", open: [core.OpenPort { port: 4000 }] }]
+        assert fingerprint(mut results, [host("127.0.0.1")?], QUICK)?
+        assert results[0].open[0] == core.OpenPort { port: 4000 }
+    }
+}
+
+test "Ctrl-C stops identification and keeps the open ports" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, CtrlCRepeated } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(4000), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let results: Vec<core.HostResult> = [core.HostResult { target: "a", address: "a", open: [core.OpenPort { port: 4000 }] }]
+        assert !fingerprint(mut results, [host("127.0.0.1")?], QUICK)?
+        assert results[0].open.len() == 1
+    }
+}

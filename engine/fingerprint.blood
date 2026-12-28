@@ -1,0 +1,141 @@
+namespace engine
+
+struct Lead {
+    host: u64,
+    entry: u64,
+    addr: std.sys.SocketAddr,
+    probes: Vec<core.Probe>,
+    step: u64 = 0,
+}
+
+linear struct Talk {
+    lead: u64,
+    probe: core.Probe,
+    deadline_ns: u64,
+    sent: bool,
+    answer: std.bytes.Bytes,
+    fd: std.os.Fd,
+}
+
+@derive(Copy)
+enum Turn { Waiting, Finished }
+
+priv fn end(mut poll: std.sys.Poller, move talk: Talk) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll } {
+    let Talk { fd, answer, .. } = move talk
+    std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? ()
+    std.sys.Net.close_quiet(move fd)
+    answer
+}
+
+priv fn end_all(move talks: Vec<Talk>) needs { std.sys.Net } {
+    talks.drain_with { move talk =>
+        let Talk { fd, .. } = move talk
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+/// Sends the request once connected, then collects the answer.
+priv fn advance(mut talk: Talk, mut poll: std.sys.Poller) -> Turn needs { std.sys.Net, std.sys.Poll } {
+    try {
+        if !talk.sent {
+            std.sys.Net.connect_finish(talk.fd)?
+            let request = talk.probe.request()
+            if !request.is_empty() && std.sys.Net.send_from(talk.fd, request, 0)? < request.len() { return .Finished }
+            talk.sent = true
+            std.sys.Poll.modify_fd(mut poll, talk.fd.borrow(), std.sys.Token { raw: talk.lead }, std.sys.Interest.of(.Readable))?
+            return .Waiting
+        }
+        let got = std.sys.Net.recv_upto(talk.fd, mut talk.answer, core.MAX_ANSWER - talk.answer.len())?
+        if got == 0 || core.is_complete(talk.probe, talk.answer) { .Finished } else { .Waiting }
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .WouldBlock { .Waiting } else { .Finished },
+    }
+}
+
+priv fn conclude(mut entry: core.OpenPort, probe: core.Probe, answer: std.bytes.Bytes) {
+    if answer.is_empty() { return }
+    let service = core.identify(probe, entry.port, answer)
+    if service is .Some(_) || entry.banner is .None { entry.banner = .Some(core.banner(answer)) }
+    entry.service = move service
+}
+
+/// Asks each open port what it is, one connection per probe, until a rule
+/// matches or the probes run out. Returns whether it finished before Ctrl-C.
+pub fn fingerprint(mut results: Vec<core.HostResult>, hosts: Vec<core.Host>, settings: core.Settings) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
+    let leads: Vec<Lead> = []
+    for host in 0..results.len() {
+        for entry in 0..results[host].open.len() {
+            let port = results[host].open[entry].port
+            leads.push(Lead { host, entry, addr: std.sys.SocketAddr.from_ip(hosts[host].addr, port), probes: core.probes_for(port) })
+        }
+    }
+    let waiting = [leads.len() - 1 - i for i in 0..leads.len()]
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move signals) ?? ()
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    let talks: Vec<Talk> = Vec.new_linear()
+    defer end_all(move talks)
+    let ready: Vec<std.sys.PollEvent> = []
+    let pacer = core.Pacer.new(settings.rate, std.sys.Clock.now())
+
+    while !waiting.is_empty() || !talks.is_empty() {
+        let now = std.sys.Clock.now()
+        while talks.len() < settings.batch && pacer.ready(now) {
+            let .Ok(lead) = try waiting.pop() else { break }
+            pacer.advance(now)
+            // Whatever stops a second connection, the port was open: try the next probe.
+            let .Some(fd) = connect(leads[lead].addr) else {
+                next_probe(mut leads, mut waiting, lead)
+                continue
+            }
+            let registered = try std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: lead }, std.sys.Interest.of(.Writable))
+            let probe = leads[lead].probes[leads[lead].step]
+            talks.push_linear(Talk { lead, probe, deadline_ns: now + settings.timeout_ms * 1_000_000, sent: false, answer: std.bytes.Bytes.new(), fd: move fd })
+            registered?
+        }
+
+        let until = now + MAX_WAIT_NS
+        if !waiting.is_empty() && talks.len() < settings.batch { until = std.num.min(until, now + pacer.wait_ns(now)) }
+        for talk in talks { until = std.num.min(until, talk.deadline_ns) }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(if until > now { until - now } else { 0 }))?
+        if std.sys.Signals.try_recv(signals)? is .Some(_) { return false }
+
+        let woke = std.sys.Clock.now()
+        let i: u64 = 0
+        while i < talks.len() {
+            let lead = talks[i].lead
+            let woken = ready.any { event => event.token.raw == lead }
+            let turn = if woken { advance(mut talks[i], mut poll) } else { Turn.Waiting }
+            if turn is .Waiting && woke < talks[i].deadline_ns {
+                i += 1
+                continue
+            }
+            let .Ok(talk) = try talks.swap_remove(i) else { break }
+            let probe = talk.probe
+            let answer = end(mut poll, move talk)
+            let host = leads[lead].host
+            let entry = leads[lead].entry
+            conclude(mut results[host].open[entry], probe, answer)
+            if results[host].open[entry].service is .None { next_probe(mut leads, mut waiting, lead) }
+        }
+    }
+    true
+}
+
+priv fn connect(addr: std.sys.SocketAddr) -> Option<std.os.Fd> needs { std.sys.Net } {
+    try {
+        match std.sys.Net.connect_start(addr)? {
+            .Connected { fd } => .Some(move fd),
+            .InProgress { fd } => .Some(move fd),
+        }
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn next_probe(mut leads: Vec<Lead>, mut waiting: Vec<u64>, lead: u64) {
+    leads[lead].step += 1
+    if leads[lead].step < leads[lead].probes.len() { waiting.push(lead) }
+}
