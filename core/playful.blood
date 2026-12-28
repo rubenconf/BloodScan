@@ -1,0 +1,61 @@
+namespace core
+
+pub const FANGS: str = r"  _________________
+ /                 \
+ \__  _________  __/
+    \/         \/"
+
+const RED: str = "\x1b[31m"
+const RESET: str = "\x1b[0m"
+
+pub fn is_spooky(date: std.time.Date) -> bool {
+    let halloween = date.month == 10 && date.day == 31
+    halloween || (date.day == 13 && std.time.weekday(date) is .Fri)
+}
+
+priv fn wounds(host: HostResult) -> str {
+    let ports = [if entry.service is .Some(service) { "${entry.port}/tcp (${service.name})" } else { "${entry.port}/tcp" } for entry in host.open]
+    if ports.is_empty() { "${host.target} is not bleeding." } else { "${host.target} is bleeding at ${std.text.join(ports, ", ")}" }
+}
+
+/// The text report for a person at a terminal. Never used for saved or
+/// machine-readable output.
+pub fn Report.playful_text(r: Report, bleed: bool) -> str {
+    let out = ""
+    let own_wounds: Option<u64> = .None
+    for host in r.hosts {
+        push_heading(mut out, host)
+        if bleed && !host.open.is_empty() {
+            out.push("$RED${port_table(host, r.fingerprint)} |  :  |   :\n :  '  :   '\n '     '\n$RESET")
+        } else {
+            out.push(port_table(host, r.fingerprint))
+        }
+        push_counts(mut out, host)
+        if host.error is .None && (r.complete || !host.open.is_empty()) { out.push("${wounds(host)}\n") }
+        if find_port(host, 666) is .Some(_) { out.push("Port 666 is open. Of course it is.\n") }
+        out.push("\n")
+        if host.address.starts_with("127.") || host.address == "::1" { own_wounds = .Some((own_wounds ?? 0) + host.open.len()) }
+    }
+    push_end(mut out, r)
+    if own_wounds is .Some(count) && r.complete && r.ports == "1-65535" {
+        out.push("You stabbed yourself. $count ${if count == 1 { "port" } else { "ports" }} bleeding.\n")
+    }
+    out
+}
+
+pub fn Diff.playful_text(d: Diff) -> str {
+    let out = ""
+    for change in d.changes {
+        let line = match change.kind {
+            .Opened => "New wound: ${change.port}/tcp opened on ${change.target}${aside(change.after)}",
+            .Closed => "Healed: ${change.port}/tcp closed on ${change.target}${aside(change.before)}",
+            .ServiceChanged => "Changed: ${change.port}/tcp on ${change.target} (${change.before} -> ${change.after})",
+        }
+        out.push(banner_line(line))
+        out.push("\n")
+    }
+    push_notes(mut out, d)
+    out
+}
+
+priv fn aside(text: str) -> str { if text.is_empty() { "" } else { " ($text)" } }

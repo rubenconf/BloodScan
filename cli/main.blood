@@ -64,6 +64,8 @@ pub struct ScanArgs {
     diff: Option<str> = .None,
     @cli.Command(value_name: "FILE", help: "Write the result to a file instead of stdout")
     output: Option<str> = .None,
+    @cli.Command(alias: "accessible", help: "Plain text, without colour or decoration")
+    plain: bool = false,
 }
 
 @derive(cli.Command)
@@ -75,6 +77,8 @@ pub struct DiffArgs {
     new: str,
     @cli.Command(help: "Print the changes as JSON")
     json: bool,
+    @cli.Command(alias: "accessible", help: "Plain text, without colour or decoration")
+    plain: bool,
 }
 
 @derive(cli.Command)
@@ -189,11 +193,27 @@ priv fn scan(req: Request, fingerprint: bool) -> core.Report needs { ScanSystem 
     }
 }
 
-priv fn render(report: core.Report, args: ScanArgs) -> str {
+/// Whether text output may have some personality: only on a terminal, and
+/// never when plain output was asked for.
+pub fn is_playful(plain: bool) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    !plain && std.sys.Env.var_non_empty("NO_COLOR") is .None && std.sys.Stdio.is_tty(1)
+}
+
+priv fn greet() needs { std.sys.Clock, std.sys.Stdio } {
+    let now: Option<std.time.DateTime> = try std.time.local(std.sys.Clock.wall())
+    if now is .Some(local) && core.is_spooky(local.date) && std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(core.FANGS) }
+}
+
+priv fn render_diff(diff: core.Diff, json: bool, playful: bool) -> str {
+    if json { return diff.json() }
+    if playful { diff.playful_text() } else { diff.text() }
+}
+
+priv fn render(report: core.Report, args: ScanArgs, playful: bool, bleed: bool) -> str {
     if args.json { return report.json() }
     if args.ndjson { return report.ndjson() }
     if args.sarif { return report.sarif(VERSION) }
-    report.text()
+    if playful { report.playful_text(bleed) } else { report.text() }
 }
 
 priv fn usage_error(message: str) -> u8 needs { std.sys.Stdio } {
@@ -222,17 +242,19 @@ priv fn scan_report(args: ScanArgs) -> core.Report needs { ScanSystem, std.sys.F
     }
 }
 
-pub fn run(args: ScanArgs) -> u8 needs { ScanSystem, std.sys.Fs } {
+pub fn run(args: ScanArgs, bleed: bool = false) -> u8 needs { ScanSystem, std.sys.Env, std.sys.Fs } {
+    let playful = !args.json && !args.ndjson && !args.sarif && args.output is .None && is_playful(args.plain)
+    if playful { greet() }
     try {
         let earlier: Option<core.Report> = if args.diff is .Some(path) { .Some(load_report(path)?) } else { .None }
         let report = scan_report(args)?
         let code = result_code(report)
         if earlier is .Some(old) {
             let diff = core.compare(old, report)?
-            write_result(args.output, if args.json { diff.json() } else { diff.text() })?
+            write_result(args.output, render_diff(diff, args.json, playful))?
             if code == 0 && !diff.changes.is_empty() { EXIT_CHANGED } else { code }
         } else {
-            write_result(args.output, render(report, args))?
+            write_result(args.output, render(report, args, playful, bleed))?
             code
         }
     } catch {
@@ -250,10 +272,10 @@ pub fn run(args: ScanArgs) -> u8 needs { ScanSystem, std.sys.Fs } {
     }
 }
 
-pub fn run_diff(args: DiffArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn run_diff(args: DiffArgs) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     try {
         let diff = core.compare(load_report(args.old)?, load_report(args.new)?)?
-        std.sys.Stdio.write_out(if args.json { diff.json() } else { diff.text() })?
+        std.sys.Stdio.write_out(render_diff(diff, args.json, is_playful(args.plain)))?
         if diff.complete && diff.changes.is_empty() { 0 } else { EXIT_CHANGED }
     } catch {
         FileError { path, reason } => usage_error("$path: $reason"),
@@ -266,12 +288,40 @@ pub fn run_diff(args: DiffArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, ScanSystem, std.sys.Fs } {
-    cli.run_as<Stab>("stab", VERSION) { command =>
-        match command {
-            .Scan(args) => run(args),
-            .Diff(args) => run_diff(args),
-            .Mcp(args) => run_mcp(args),
-        }
+priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(text)?; 0 } catch { std.sys.IoError { .. } => EXIT_FAILED }
+}
+
+/// Runs a command line. The easter eggs are handled here because `cli` would
+/// mention hidden options in the help.
+pub fn run_args(given: Vec<str>) -> u8 needs { ScanSystem, std.sys.Env, std.sys.Fs } {
+    let first = if given.is_empty() { "" } else { given[0].clone() }
+    if first == "dracula" {
+        let plain = given.any { arg => arg == "--plain" || arg == "--accessible" }
+        return if is_playful(plain) { say("${core.FANGS}\nI never drink... wine. I only scan ports.\n") } else { 0 }
     }
+    if given == ["--version", "--verbose"] && is_playful(false) {
+        return say("$VERSION (blood type: O-negative, universal donor)\n")
+    }
+    let bleed = first == "scan" && given.any({ arg => arg == "--bleed" })
+    let args = if bleed { given.filter { arg => arg != "--bleed" } } else { given.clone() }
+    try {
+        match cli.parse_versioned<Stab>("stab", VERSION, args)? {
+            .Scan(scan) => run(scan, bleed),
+            .Diff(diff) => run_diff(diff),
+            .Mcp(mcp) => run_mcp(mcp),
+        }
+    } catch {
+        cli.Usage { code, message, .. } => {
+            if code == 0 { return say("${message.trim_end()}\n") }
+            std.sys.Stdio.eprintln(message.trim_end())
+            code
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, ScanSystem, std.sys.Fs } {
+    let args: Vec<str> = []
+    while std.sys.Env.arg_bytes(args.len()) is .Some(arg) { args.push(std.text.from_utf8_lossy(arg)) }
+    run_args(args)
 }

@@ -1,0 +1,47 @@
+namespace core
+
+priv fn scanned(open: Vec<u16>, ports: str) -> Report {
+    Report {
+        settings: CAREFUL,
+        ports: ports.clone(),
+        fingerprint: true,
+        complete: true,
+        elapsed_ms: 1,
+        hosts: [HostResult { target: "127.0.0.1", address: "127.0.0.1", open: [OpenPort { port, service: identify(.Listen, port, b"SSH-2.0-x\r\n") } for port in open] }],
+    }
+}
+
+test "wounds are listed after the table" {
+    assert scanned([22, 80], "1-100").playful_text(false).contains("127.0.0.1 is bleeding at 22/tcp (ssh), 80/tcp (ssh)\n")
+    assert scanned([], "1-100").playful_text(false).contains("127.0.0.1 is not bleeding.\n")
+}
+
+test "an unfinished or failed scan is not called healthy" {
+    let stopped = scanned([], "1-100")
+    stopped.complete = false
+    assert !stopped.playful_text(false).contains("bleeding")
+    let failed = scanned([], "1-100")
+    failed.hosts[0].error = .Some(.Unreachable)
+    assert !failed.playful_text(false).contains("bleeding")
+}
+
+test "special ports and self scans" {
+    assert scanned([666], "1-1000").playful_text(false).contains("Port 666 is open. Of course it is.")
+    assert scanned([22], "1-65535").playful_text(false).ends_with("You stabbed yourself. 1 port bleeding.\n")
+    assert scanned([22, 80], "1-65535").playful_text(false).ends_with("You stabbed yourself. 2 ports bleeding.\n")
+    assert !scanned([22], "1-100").playful_text(false).contains("yourself")
+}
+
+test "only bleed adds colour, and it is reset" {
+    assert !scanned([22], "1-100").playful_text(false).contains("\x1b")
+    let text = scanned([22], "1-100").playful_text(true)
+    assert text.split(RED).len() == 2 && text.split(RESET).len() == 2
+    assert !scanned([22, 666], "1-65535").text().contains("bleeding")
+}
+
+test "spooky dates" {
+    assert is_spooky(std.time.date(2026, 10, 31)?)
+    assert is_spooky(std.time.date(2026, 11, 13)?)
+    assert !is_spooky(std.time.date(2026, 12, 13)?)
+    assert !is_spooky(std.time.date(2026, 10, 30)?)
+}

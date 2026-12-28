@@ -164,7 +164,7 @@ priv fn sample() -> Report {
 }
 
 test "text report" {
-    assert sample().text() == "localhost (127.0.0.1)\n  22/tcp open  ssh  OpenSSH_9.6\n  80/tcp open  unknown\n  2 open, 7 closed, 1 filtered\n\nFinished in 12 ms\n"
+    assert sample().text() == "localhost (127.0.0.1)\nPORT       STATE  SERVICE  VERSION\n22/tcp     open   ssh      OpenSSH_9.6\n80/tcp     open   unknown\n2 open, 7 closed, 1 filtered\n\nFinished in 12 ms\n"
 }
 
 test "JSON report round-trips" {

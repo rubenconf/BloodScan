@@ -50,29 +50,63 @@ pub fn Report.json(r: Report) -> str {
 pub fn Report.text(r: Report) -> str {
     let out = ""
     for host in r.hosts {
-        out.push(host.target)
-        if host.target != host.address { out.push(" (${host.address})") }
+        push_heading(mut out, host)
+        out.push(port_table(host, r.fingerprint))
+        push_counts(mut out, host)
         out.push("\n")
-        for entry in host.open {
-            out.push("  ${entry.port}/tcp open")
-            if r.fingerprint { out.push(describe_service(entry)) }
-            out.push("\n")
-        }
-        match host.error {
-            .Some(.Unreachable) => out.push("  network unreachable\n"),
-            .Some(.Denied) => out.push("  permission denied\n"),
-            .None => {},
-        }
-        out.push("  ${host.open.len()} open, ${host.closed} closed, ${host.filtered} filtered\n\n")
     }
-    out.push(if r.complete { "Finished" } else { "Incomplete: stopped" })
-    out.push(" in ${r.elapsed_ms} ms\n")
+    push_end(mut out, r)
     out
 }
 
-priv fn describe_service(entry: OpenPort) -> str {
-    let .Some(service) = entry.service else { return "  unknown" }
-    if service.detail.is_empty() { "  ${service.name}" } else { "  ${service.name}  ${service.detail}" }
+priv fn push_heading(mut out: str, host: HostResult) {
+    out.push(host.target)
+    if host.target != host.address { out.push(" (${host.address})") }
+    out.push("\n")
+}
+
+priv fn push_counts(mut out: str, host: HostResult) {
+    match host.error {
+        .Some(.Unreachable) => out.push("network unreachable\n"),
+        .Some(.Denied) => out.push("permission denied\n"),
+        .None => {},
+    }
+    out.push("${host.open.len()} open, ${host.closed} closed, ${host.filtered} filtered\n")
+}
+
+priv fn push_end(mut out: str, r: Report) {
+    out.push(if r.complete { "Finished" } else { "Incomplete: stopped" })
+    out.push(" in ${r.elapsed_ms} ms\n")
+}
+
+priv fn pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+/// The open ports as aligned columns, or nothing if there are none.
+priv fn port_table(host: HostResult, services: bool) -> str {
+    if host.open.is_empty() { return "" }
+    let rows: Vec<(str, str, str)> = [("PORT", "SERVICE", "VERSION")]
+    for entry in host.open {
+        let port = "${entry.port}/tcp"
+        if entry.service is .Some(service) {
+            rows.push((port, service.name.clone(), service.detail.clone()))
+        } else {
+            rows.push((port, "unknown", ""))
+        }
+    }
+    let width: u64 = 0
+    for row in rows { width = std.num.max(width, row.1.len()) }
+    let out = ""
+    for i in 0..rows.len() {
+        let line = "${pad(rows[i].0, 9)}  ${if i == 0 { "STATE" } else { "open " }}"
+        if services { line.push("  ${pad(rows[i].1, width)}  ${rows[i].2}") }
+        out.push(line.trim_end())
+        out.push("\n")
+    }
+    out
 }
 
 pub fn describe(s: Settings, hosts: u64, ports: u64) -> str {

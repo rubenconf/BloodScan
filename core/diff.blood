@@ -114,10 +114,14 @@ pub fn Diff.text(d: Diff) -> str {
         out.push(banner_line(line.trim()))
         out.push("\n")
     }
+    push_notes(mut out, d)
+    out
+}
+
+priv fn push_notes(mut out: str, d: Diff) {
     for target in d.not_compared { out.push("not compared  ${banner_line(target)}\n") }
     if !d.complete { out.push("One of the scans is incomplete, so changes may be missing.\n") }
     if d.changes.is_empty() { out.push("No changes.\n") }
-    out
 }
 
 priv fn banner_line(text: str) -> str { ascii(std.bytes.of_str(text)).replace("\n", " ") }
