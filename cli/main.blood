@@ -3,10 +3,14 @@ namespace stab
 pub const VERSION: str = "0.0.0"
 const WARNING: str = "Only scan systems you own or are explicitly authorised to test."
 
+const EXIT_PARTIAL: u8 = 1
 const EXIT_USAGE: u8 = 2
+const EXIT_RESOLVE: u8 = 3
 const EXIT_DENIED: u8 = 4
 const EXIT_UNREACHABLE: u8 = 5
 const EXIT_FAILED: u8 = 6
+
+bundle ScanSystem = { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio }
 
 @derive(cli.Command)
 @cli.Command(
@@ -17,11 +21,16 @@ pub enum Stab {
     Scan(ScanArgs)
 }
 
+@derive(Copy, Eq, cli.Value)
+pub enum Profile { Careful, Ctf, Gentle }
+
 @derive(cli.Command)
 @cli.Command(about: "Find open TCP ports")
 pub struct ScanArgs {
-    @cli.Command(positional: true, value_name: "TARGET", help: "IPv4 or IPv6 addresses")
+    @cli.Command(positional: true, value_name: "TARGET", help: "Hostnames, IP addresses or CIDR ranges")
     targets: Vec<str>,
+    @cli.Command(value_name: "FILE", help: "Read more targets from a file, one per line")
+    targets_file: Option<str>,
     @cli.Command(short: "p", value_name: "PORTS", help: "Ports to scan, such as 22,80,8000-8100", conflicts: "top,all")
     ports: Option<str>,
     @cli.Command(value_name: "COUNT", help: "Scan the most common ports [default: 1000]", conflicts: "all")
@@ -30,20 +39,40 @@ pub struct ScanArgs {
     all: bool,
     @cli.Command(value_name: "PORTS", help: "Ports to skip")
     exclude_ports: Option<str>,
-    @cli.Command(value_name: "COUNT", help: "Connections open at once", default: "100")
-    batch: u64,
-    @cli.Command(value_name: "PER_SECOND", help: "New connections per second", default: "500")
-    rate: u64,
-    @cli.Command(value_name: "MS", help: "Time to wait for each connection", default: "1500")
-    timeout: u64,
+    @cli.Command(help: "Speed preset; ctf is aggressive", default: "careful")
+    profile: Profile,
+    @cli.Command(value_name: "COUNT", help: "Maximum connections open at once")
+    batch: Option<u64>,
+    @cli.Command(value_name: "PER_SECOND", help: "New connections per second")
+    rate: Option<u64>,
+    @cli.Command(value_name: "MS", help: "Longest wait for each connection")
+    timeout: Option<u64>,
+    @cli.Command(value_name: "COUNT", help: "Extra attempts for ports that do not answer")
+    retries: Option<u64>,
     @cli.Command(help: "Print the result as JSON")
     json: bool,
 }
 
 pub struct Request {
-    pub targets: Vec<std.sys.IpAddr>,
+    pub targets: Vec<core.Target>,
     pub ports: Vec<u16>,
     pub settings: core.Settings,
+}
+
+priv fn choose_settings(args: ScanArgs) -> core.Settings fails { core.BadSetting } {
+    let preset = match args.profile {
+        .Careful => core.CAREFUL,
+        .Ctf => core.CTF,
+        .Gentle => core.GENTLE,
+    }
+    let settings = core.Settings {
+        batch: args.batch ?? preset.batch,
+        rate: args.rate ?? preset.rate,
+        timeout_ms: args.timeout ?? preset.timeout_ms,
+        retries: args.retries ?? preset.retries,
+    }
+    settings.validate()?
+    settings
 }
 
 priv fn choose_ports(args: ScanArgs) -> Vec<u16> fails { core.BadPorts } {
@@ -59,28 +88,49 @@ priv fn choose_ports(args: ScanArgs) -> Vec<u16> fails { core.BadPorts } {
     ports
 }
 
-pub fn request(args: ScanArgs) -> Request fails { core.BadPorts, core.BadSetting, core.BadTarget } {
-    let settings = core.Settings { batch: args.batch, rate: args.rate, timeout_ms: args.timeout }
-    settings.validate()?
-    Request { targets: core.parse_targets(args.targets)?, ports: choose_ports(args)?, settings }
+priv fn read_targets(args: ScanArgs) -> Vec<str> needs { std.sys.Fs } fails { core.BadTarget } {
+    let texts = args.targets.clone()
+    if args.targets_file is .Some(path) {
+        let text: Option<str> = try std.sys.Fs.read_text(path)
+        let .Some(lines) = text else { fail core.BadTarget { text: path.clone(), reason: "cannot read this targets file" } }
+        for line in core.target_lines(lines) { texts.push(line.clone()) }
+    }
+    texts
 }
 
-priv fn scan(req: Request, json: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn request(args: ScanArgs) -> Request needs { std.sys.Fs } fails { core.BadPorts, core.BadSetting, core.BadTarget } {
+    let settings = choose_settings(args)?
+    let targets = core.parse_targets(read_targets(args)?)?
+    let ports = choose_ports(args)?
+    if targets.len() * ports.len() > core.MAX_PROBES {
+        fail core.BadTarget { text: "${targets.len()} targets with ${ports.len()} ports", reason: "the limit is ${core.MAX_PROBES} probes per run" }
+    }
+    Request { targets: move targets, ports: move ports, settings }
+}
+
+/// 0 when every host was scanned, 1 when some were, else why none could be.
+pub fn result_code(report: core.Report) -> u8 {
+    let failed = report.hosts.filter { host => host.error is .Some(_) }
+    if report.complete && failed.is_empty() { return 0 }
+    if failed.len() < report.hosts.len() { return EXIT_PARTIAL }
+    if failed.any({ host => host.error is .Some(.Denied) }) { EXIT_DENIED } else { EXIT_UNREACHABLE }
+}
+
+priv fn scan(req: Request, json: bool) -> u8 needs { ScanSystem } fails { engine.Interrupted, std.sys.DnsError, std.sys.IoError } {
     std.sys.Stdio.eprintln(WARNING)
     std.sys.Stdio.eprintln(core.describe(req.settings, req.targets.len(), req.ports.len()))
     let started = std.sys.Clock.now()
-    let hosts = engine.scan(req.targets, req.ports, req.settings)?
+    let hosts = engine.resolve(req.targets, req.ports, req.settings)?
+    let result = engine.scan(hosts, req.ports, req.settings)?
     let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000
-    let report = core.Report { settings: req.settings, elapsed_ms, hosts: move hosts }
+    let report = core.Report { settings: req.settings, complete: result.complete, elapsed_ms, hosts: move result.hosts }
     std.sys.Stdio.write_out(if json { report.json() } else { report.text() })?
+    result_code(report)
 }
 
-pub fn exit_code(kind: std.sys.IoKind) -> u8 {
-    match kind {
-        .Denied | .NotPermitted => EXIT_DENIED,
-        .Other(code) if code == std.os.ENETUNREACH => EXIT_UNREACHABLE,
-        _ => EXIT_FAILED,
-    }
+priv fn resolve_error(host: str, reason: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("stab: cannot resolve '$host': $reason")
+    EXIT_RESOLVE
 }
 
 priv fn usage_error(message: str) -> u8 needs { std.sys.Stdio } {
@@ -88,22 +138,31 @@ priv fn usage_error(message: str) -> u8 needs { std.sys.Stdio } {
     EXIT_USAGE
 }
 
-pub fn run(args: ScanArgs) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+pub fn run(args: ScanArgs) -> u8 needs { ScanSystem, std.sys.Fs } {
     try {
         scan(request(args)?, args.json)?
-        0
     } catch {
         core.BadPorts { text, reason } => usage_error("invalid ports '$text': $reason"),
         core.BadTarget { text, reason } => usage_error("invalid target '$text': $reason"),
         core.BadSetting { name, min, max } => usage_error("--$name must be from $min to $max"),
+        engine.Interrupted {} => {
+            std.sys.Stdio.eprintln("stab: interrupted before scanning")
+            EXIT_PARTIAL
+        },
+        std.sys.DnsError.NotFound(host) => resolve_error(host, "no address found"),
+        std.sys.DnsError.TemporaryFailure(host) => resolve_error(host, "the name server did not answer"),
+        std.sys.DnsError.ServerFailure(host) => resolve_error(host, "the name server failed"),
+        std.sys.DnsError.InvalidHost(host) => resolve_error(host, "invalid name"),
+        std.sys.DnsError.OutOfMemory(host) => resolve_error(host, "out of memory"),
+        std.sys.DnsError.Platform { host, .. } => resolve_error(host, "the system resolver failed"),
         std.sys.IoError { kind, .. } => {
             std.sys.Stdio.eprintln("stab: scan failed: ${kind.message()}")
-            exit_code(kind)
+            EXIT_FAILED
         },
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, ScanSystem, std.sys.Fs } {
     cli.run_as<Stab>("stab", VERSION) { command =>
         match command {
             .Scan(args) => run(args),
