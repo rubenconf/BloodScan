@@ -1,14 +1,112 @@
 namespace stab
 
 pub const VERSION: str = "0.0.0"
+const WARNING: str = "Only scan systems you own or are explicitly authorised to test."
 
-@derive(Copy, cli.Command)
+const EXIT_USAGE: u8 = 2
+const EXIT_DENIED: u8 = 4
+const EXIT_UNREACHABLE: u8 = 5
+const EXIT_FAILED: u8 = 6
+
+@derive(cli.Command)
 @cli.Command(
     about: "Scan Targets And Banners: a TCP port scanner",
     after_help: "Only scan systems you own or are explicitly authorised to test.",
 )
-pub struct Stab {}
+pub enum Stab {
+    Scan(ScanArgs)
+}
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    cli.run_as<Stab>("stab", VERSION) { _ => 0 }
+@derive(cli.Command)
+@cli.Command(about: "Find open TCP ports")
+pub struct ScanArgs {
+    @cli.Command(positional: true, value_name: "TARGET", help: "IPv4 or IPv6 addresses")
+    targets: Vec<str>,
+    @cli.Command(short: "p", value_name: "PORTS", help: "Ports to scan, such as 22,80,8000-8100", conflicts: "top,all")
+    ports: Option<str>,
+    @cli.Command(value_name: "COUNT", help: "Scan the most common ports [default: 1000]", conflicts: "all")
+    top: Option<u64>,
+    @cli.Command(help: "Scan all 65535 ports")
+    all: bool,
+    @cli.Command(value_name: "PORTS", help: "Ports to skip")
+    exclude_ports: Option<str>,
+    @cli.Command(value_name: "COUNT", help: "Connections open at once", default: "100")
+    batch: u64,
+    @cli.Command(value_name: "PER_SECOND", help: "New connections per second", default: "500")
+    rate: u64,
+    @cli.Command(value_name: "MS", help: "Time to wait for each connection", default: "1500")
+    timeout: u64,
+    @cli.Command(help: "Print the result as JSON")
+    json: bool,
+}
+
+pub struct Request {
+    pub targets: Vec<std.sys.IpAddr>,
+    pub ports: Vec<u16>,
+    pub settings: core.Settings,
+}
+
+priv fn choose_ports(args: ScanArgs) -> Vec<u16> fails { core.BadPorts } {
+    let ports = if args.ports is .Some(spec) {
+        core.parse_ports(spec)?
+    } else if args.all {
+        core.all_ports()
+    } else {
+        core.top_ports(args.top ?? 1000)?
+    }
+    if args.exclude_ports is .Some(spec) { ports = core.without_ports(ports, core.parse_ports(spec)?) }
+    if ports.is_empty() { fail core.BadPorts { text: "", reason: "no ports left to scan" } }
+    ports
+}
+
+pub fn request(args: ScanArgs) -> Request fails { core.BadPorts, core.BadSetting, core.BadTarget } {
+    let settings = core.Settings { batch: args.batch, rate: args.rate, timeout_ms: args.timeout }
+    settings.validate()?
+    Request { targets: core.parse_targets(args.targets)?, ports: choose_ports(args)?, settings }
+}
+
+priv fn scan(req: Request, json: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln(WARNING)
+    std.sys.Stdio.eprintln(core.describe(req.settings, req.targets.len(), req.ports.len()))
+    let started = std.sys.Clock.now()
+    let hosts = engine.scan(req.targets, req.ports, req.settings)?
+    let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000
+    let report = core.Report { settings: req.settings, elapsed_ms, hosts: move hosts }
+    std.sys.Stdio.write_out(if json { report.json() } else { report.text() })?
+}
+
+pub fn exit_code(kind: std.sys.IoKind) -> u8 {
+    match kind {
+        .Denied | .NotPermitted => EXIT_DENIED,
+        .Other(code) if code == std.os.ENETUNREACH => EXIT_UNREACHABLE,
+        _ => EXIT_FAILED,
+    }
+}
+
+priv fn usage_error(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("stab: $message")
+    EXIT_USAGE
+}
+
+pub fn run(args: ScanArgs) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    try {
+        scan(request(args)?, args.json)?
+        0
+    } catch {
+        core.BadPorts { text, reason } => usage_error("invalid ports '$text': $reason"),
+        core.BadTarget { text, reason } => usage_error("invalid target '$text': $reason"),
+        core.BadSetting { name, min, max } => usage_error("--$name must be from $min to $max"),
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("stab: scan failed: ${kind.message()}")
+            exit_code(kind)
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    cli.run_as<Stab>("stab", VERSION) { command =>
+        match command {
+            .Scan(args) => run(args),
+        }
+    }
 }

@@ -2,5 +2,9 @@ Package {
     name: "stab"
     version: "0.0.0"
     entry: "stab.main"
-    caps: [.Env, .Stdio]
+    caps: [.Clock, .Env, .Net, .Stdio]
+    deps: [
+        Dep { name: "core", caps: [] }
+        Dep { name: "engine", caps: [] }
+    ]
 }

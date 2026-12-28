@@ -1,14 +1,81 @@
 namespace stab
 
-test "help shows the authorised-use warning" {
-    let usage = try cli.parse_versioned<Stab>("stab", VERSION, ["--help"])
-    let .Err(u) = usage else { assert false; return }
-    assert u.code == 0
-    assert u.message.contains("explicitly authorised")
+priv fn parse(args: Vec<str>) -> ScanArgs fails { cli.Usage } {
+    match cli.parse_versioned<Stab>("stab", VERSION, args)? {
+        .Scan(scan) => scan,
+    }
 }
 
-test "unknown flags are usage errors" {
-    let usage = try cli.parse_versioned<Stab>("stab", VERSION, ["--nope"])
-    let .Err(u) = usage else { assert false; return }
-    assert u.code == 2
+priv fn usage_code(args: Vec<str>) -> u8 {
+    try { let _ = parse(args)?; 0 } catch { cli.Usage { code, .. } => code }
+}
+
+priv fn run_captured(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { cli.Usage } {
+    run(parse(args)?)
+}
+
+test "help shows the authorised-use warning" {
+    let .Err(usage) = try cli.parse_versioned<Stab>("stab", VERSION, ["--help"]) else { assert false; return }
+    assert usage.code == 0
+    assert usage.message.contains(WARNING)
+}
+
+test "defaults match the core settings" {
+    let req = request(parse(["scan", "127.0.0.1"])?)?
+    assert req.settings == core.Settings {}
+    assert req.ports.len() == 1000
+}
+
+test "port options" {
+    assert request(parse(["scan", "::1", "-p", "22,80-82", "--exclude-ports", "81"])?)?.ports == [22, 80, 82]
+    assert request(parse(["scan", "::1", "--top", "2"])?)?.ports == [80, 443]
+    assert request(parse(["scan", "::1", "--all"])?)?.ports.len() == 65535
+}
+
+test "usage errors exit with 2" {
+    assert usage_code([]) == 2
+    assert usage_code(["scan", "::1", "--all", "--top", "5"]) == 2
+    assert usage_code(["scan", "::1", "-p", "80", "--all"]) == 2
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.NetEnv, std.sys.Stdio.Capture } {
+        assert run_captured(["scan"])? == 2
+        assert run_captured(["scan", "example.com"])? == 2
+        assert run_captured(["scan", "::1", "-p", "0"])? == 2
+        assert run_captured(["scan", "::1", "--batch", "100000"])? == 2
+        assert run_captured(["scan", "::1", "-p", "80", "--exclude-ports", "80"])? == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "machine errors have their own exit codes" {
+    assert exit_code(.Denied) == 4
+    assert exit_code(.NotPermitted) == 4
+    assert exit_code(.Other(std.os.ENETUNREACH)) == 5
+}
+
+test "JSON goes to stdout and settings to stderr" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.NetEnv, std.sys.Stdio.Capture } {
+        assert run_captured(["scan", "127.0.0.1", "-p", "1-3", "--json"])? == 0
+        let report = std.json.decode<core.Report>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert report.hosts[0].closed == 3
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("batch: 100, rate: 500/s, timeout: 1500 ms")
+    }
+}
+
+priv fn closed_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.local_port(listener)?
+}
+
+test "finds a real listener on localhost" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let open = std.sys.Net.local_port(listener)?
+        let closed = closed_port()?
+        assert run_captured(["scan", "127.0.0.1", "-p", "$open,$closed", "--json"])? == 0
+        let report = std.json.decode<core.Report>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert report.hosts[0].open == [core.OpenPort { port: open }]
+        assert report.hosts[0].closed == 1
+    }
 }

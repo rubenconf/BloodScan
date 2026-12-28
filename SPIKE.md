@@ -38,9 +38,9 @@ The engine will use one poll loop with many sockets, not a task per port. Socket
 | `engine` | none; the caller supplies Net, Poll and Clock |
 | `stab` (CLI) | Net, Clock, Stdio, Fs, Env, Process |
 
-## Decisions needed
+## Decisions
 
-1. **Ctrl-C.** `.Process` also permits starting programs. Recommended: accept it in the CLI package and never call the process API. Without it, Ctrl-C cannot print partial results.
-2. **Top 1000 ports.** The well-known ranking comes from Nmap's data, which is not MIT-licensed. Recommended: write our own list from the IANA registry and common service defaults.
-3. **Exit codes.** Recommended: add 4 for permission errors and 5 for unreachable networks.
-4. **Slow profile.** Recommended: name it `gentle`, not `stealth`, since evasion is out of scope.
+1. **Ctrl-C.** Grant `.Process` to the CLI package only, and never call the process API.
+2. **Top 1000 ports.** Use our own list, because Nmap's data is not MIT-licensed.
+3. **Exit codes.** 4 for permission errors, 5 for unreachable networks.
+4. **Slow profile.** Named `gentle`, since evasion is out of scope.
