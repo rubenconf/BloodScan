@@ -8,15 +8,6 @@
 
 ![Demo](demo/demo.gif)
 
-## Install
-
-With [Nix](https://nixos.org/download/) (flakes enabled):
-
-```sh
-nix run github:rubenconf/BloodScan -- scan localhost   # run without installing
-nix profile install github:rubenconf/BloodScan         # install the stab command
-```
-
 ## Use
 
 ```sh
@@ -44,6 +35,29 @@ stab scan localhost --diff before.json
 Results are also available as `--json`, `--ndjson` and `--sarif`. For AI agents, `stab mcp` starts an [MCP](https://modelcontextprotocol.io) server that can scan only this machine unless you pass `--allow`.
 
 See the [reference](docs/reference.md) for profiles, limits, exit codes and MCP setup.
+
+## Install
+
+Debian and Ubuntu:
+
+```sh
+curl -LO https://github.com/rubenconf/BloodScan/releases/latest/download/bloodscan_amd64.deb
+sudo apt install ./bloodscan_amd64.deb
+```
+
+Any Linux (x86-64):
+
+```sh
+curl -L https://github.com/rubenconf/BloodScan/releases/latest/download/stab-linux-x86_64.tar.gz | tar xz
+sudo install stab-*/stab /usr/local/bin/
+```
+
+[Nix](https://nixos.org/download/) (flakes enabled):
+
+```sh
+nix run github:rubenconf/BloodScan -- scan localhost   # run without installing
+nix profile install github:rubenconf/BloodScan         # install the stab command
+```
 
 ## Development
 
