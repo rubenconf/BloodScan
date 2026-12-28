@@ -2,23 +2,88 @@ namespace engine
 
 bundle FakeNet = { std.sim.SimClock, std.sim.SimNet, std.sim.SimPoll }
 
+const FAST: core.Settings = core.Settings { batch: 100, rate: 10_000, timeout_ms: 1500, retries: 1 }
+
+priv fn host(text: str) -> core.Host fails { std.Malformed } {
+    core.Host { target: text.clone(), addr: std.sys.IpAddr.parse(text)? }
+}
+
 priv fn scan_with_listeners(listening: Vec<u16>, ports: Vec<u16>, settings: core.Settings) -> core.HostResult
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, std.Malformed } {
     let listeners: Vec<std.os.Fd> = Vec.new_linear()
     defer listeners.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
     for port in listening {
         listeners.push_linear(std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?)
     }
-    let hosts = scan([std.sys.SocketAddr.localhost(1).ip()], ports, settings)?
-    hosts[0].clone()
+    let result = scan([host("127.0.0.1")?], ports, settings)?
+    assert result.complete
+    result.hosts[0].clone()
 }
 
 priv fn open_ports(host: core.HostResult) -> Vec<u16> { [entry.port for entry in host.open] }
 
+priv fn port_range(first: u64, last: u64) -> Vec<u16> { [port.to_u16() for port in first..=last] }
+
+shareable service Attempts { fn next() -> u64; }
+
+layer Attempts.Count(): Attempts {
+    let count: Atomic<u64> = Atomic.new(0)
+    fn next() -> u64 { count.fetch_add(1, .Relaxed) }
+}
+
+/// Every second connection finds no free socket.
+layer Scarce: std.sys.Net needs { std.sys.Net, Attempts } {
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        if Attempts.next() % 2 == 1 { fail std.sys.io(.Other(std.os.EMFILE), "connect") }
+        std.sys.Net.connect_start(addr)?
+    }
+    ..
+}
+
+/// No connection ever finds a free socket.
+layer Starved: std.sys.Net needs { std.sys.Net } {
+    fn connect_start(_addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        fail std.sys.io(.Other(std.os.EMFILE), "connect")
+    }
+    ..
+}
+
+/// The first connection times out.
+layer Lossy: std.sys.Net needs { std.sys.Net, Attempts } {
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        if Attempts.next() == 0 { fail std.sys.io(.TimedOut, "connect") }
+        std.sys.Net.connect_start(addr)?
+    }
+    ..
+}
+
+/// Ctrl-C arrives on the tenth check.
+layer CtrlC: std.sys.Signals needs { std.sys.Signals, Attempts } {
+    fn try_recv(_watcher: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        if Attempts.next() == 9 { .Some(.Int) } else { .None }
+    }
+    ..
+}
+
+/// Ctrl-C is pressed on every check.
+layer CtrlCRepeated: std.sys.Signals needs { std.sys.Signals } {
+    fn try_recv(_watcher: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } { .Some(.Int) }
+    ..
+}
+
+/// IPv6 has no route.
+layer NoIpv6: std.sys.Net needs { std.sys.Net } {
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        if addr.is_v6() { fail std.sys.io(.Other(std.os.ENETUNREACH), "connect") }
+        std.sys.Net.connect_start(addr)?
+    }
+    ..
+}
+
 test "finds exactly the open ports" {
-    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
         let ports: Vec<u16> = [port.to_u16() for port in 1u64..=1000]
-        let host = scan_with_listeners([22, 80, 443, 999], ports, core.Settings {})?
+        let host = scan_with_listeners([22, 80, 443, 999], ports, core.CAREFUL)?
         assert open_ports(host) == [22, 80, 443, 999]
         assert host.closed == 996
         assert host.filtered == 0
@@ -26,18 +91,18 @@ test "finds exactly the open ports" {
 }
 
 test "scans more ports than fit in one batch" {
-    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
         let ports: Vec<u16> = [port.to_u16() for port in 1u64..=50]
-        let host = scan_with_listeners([1, 25, 50], ports, core.Settings { batch: 3 })?
+        let host = scan_with_listeners([1, 25, 50], ports, core.Settings { batch: 3, ..core.CAREFUL })?
         assert open_ports(host) == [1, 25, 50]
         assert host.closed == 47
     }
 }
 
 test "respects the rate limit" {
-    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
         let ports: Vec<u16> = [port.to_u16() for port in 1u64..=101]
-        let _ = scan_with_listeners([], ports, core.Settings { rate: 100 })?
+        let _ = scan_with_listeners([], ports, core.Settings { rate: 100, ..core.CAREFUL })?
         let elapsed = std.sys.Clock.now()
         assert elapsed >= 1_000_000_000
         assert elapsed < 1_100_000_000
@@ -45,33 +110,122 @@ test "respects the rate limit" {
 }
 
 test "unanswered ports are filtered" {
-    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
         std.sim.NetCtrl.set_faults(std.sim.NetFaults { connect_timeout_one_in: 1 })
-        let host = scan_with_listeners([80], [80, 81], core.Settings {})?
+        let host = scan_with_listeners([80], [80, 81], core.CAREFUL)?
         assert open_ports(host).is_empty()
         assert host.filtered == 2
     }
 }
 
 test "slow answers are filtered at the deadline" {
-    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
         std.sim.NetCtrl.set_faults(std.sim.NetFaults { base_delay_ns: 2_000_000_000 })
-        let host = scan_with_listeners([80], [80], core.Settings { timeout_ms: 100 })?
+        let host = scan_with_listeners([80], [80], core.Settings { timeout_ms: 100, retries: 0, ..core.CAREFUL })?
         assert host.filtered == 1
         assert std.sys.Clock.now() == 100_000_000
     }
 }
 
 test "results are kept per host" {
-    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
         let v6 = std.sys.SocketAddr.localhost_v6(80)
         let listener = std.sys.Net.listen(v6, std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
-        let hosts = scan([std.sys.SocketAddr.localhost(1).ip(), v6.ip()], [79, 80], core.Settings {})?
+        let hosts = scan([host("127.0.0.1")?, host("::1")?], [79, 80], core.CAREFUL)?.hosts
         assert hosts[0].address == "127.0.0.1"
         assert hosts[0].closed == 2
         assert hosts[1].address == "::1"
         assert open_ports(hosts[1]) == [80]
         assert hosts[1].closed == 1
+    }
+}
+
+test "a lost first attempt is retried" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, Attempts.Count(), Lossy } {
+        assert open_ports(scan_with_listeners([80], [80], FAST)?) == [80]
+    }
+}
+
+test "without retries a lost attempt is filtered" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, Attempts.Count(), Lossy } {
+        assert scan_with_listeners([80], [80], core.Settings { retries: 0, ..FAST })?.filtered == 1
+    }
+}
+
+test "running out of sockets slows the scan but loses nothing" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, Attempts.Count(), Scarce } {
+        let host = scan_with_listeners([1, 40, 80], port_range(1, 80), FAST)?
+        assert open_ports(host) == [1, 40, 80]
+        assert host.closed == 77
+    }
+}
+
+test "a scan that never gets a socket fails" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, Starved } {
+        assert (try scan([host("127.0.0.1")?], [80], FAST)).is_err()
+    }
+}
+
+test "an unreachable host does not stop the others" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, NoIpv6 } {
+        let hosts = scan([host("::1")?, host("127.0.0.1")?], port_range(1, 50), FAST)?.hosts
+        assert hosts[0].error == .Some(.Unreachable)
+        assert hosts[0].closed == 0
+        assert hosts[1].error is .None
+        assert hosts[1].closed == 50
+    }
+}
+
+test "Ctrl-C returns partial results" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, Attempts.Count(), CtrlC } {
+        let result = scan([host("127.0.0.1")?], port_range(1, 1000), FAST)?
+        assert !result.complete
+        assert result.hosts[0].closed > 0
+        assert result.hosts[0].closed < 1000
+    }
+}
+
+test "names use the first address that answers" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, NoIpv6, std.sys.Dns.Memory } {
+        std.sys.DnsTable.set("dual.test", ["::1", "127.0.0.1"])
+        let hosts = resolve(core.parse_targets(["dual.test", "127.0.0.1"])?, [80], FAST)?
+        assert hosts.len() == 1
+        assert hosts[0].target == "dual.test"
+        assert hosts[0].addr.text() == "127.0.0.1"
+    }
+}
+
+test "names prefer the resolver's order" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, std.sys.Dns.Memory } {
+        std.sys.DnsTable.set("dual.test", ["::1", "127.0.0.1"])
+        assert resolve(core.parse_targets(["dual.test"])?, [80], FAST)?[0].addr.text() == "::1"
+    }
+}
+
+test "unknown names fail" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, std.sys.Dns.Memory } {
+        let targets = core.parse_targets(["missing.test"])?
+        let hosts: Option<Vec<core.Host>> = try resolve(targets, [80], FAST)
+        assert hosts is .None
+    }
+}
+
+test "Ctrl-C while choosing an address stops the run" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, Attempts.Count(), CtrlC, std.sys.Dns.Memory } {
+        std.sys.DnsTable.set("dual.test", ["::1", "127.0.0.1"])
+        for _ in 0u64..9 { let _ = Attempts.next() }
+        let stopped = try { resolve(core.parse_targets(["dual.test"])?, [80], FAST)?; false } catch { Interrupted {} => true, _ => ? }
+        assert stopped
+    }
+}
+
+test "a second Ctrl-C does not wait for open connections" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, CtrlCRepeated } {
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { base_delay_ns: 60_000_000_000 })
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(80), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        assert !scan([host("127.0.0.1")?], [80], FAST)?.complete
+        assert std.sys.Clock.now() <= 2 * MAX_WAIT_NS
     }
 }

@@ -1,18 +1,39 @@
 namespace engine
 
-linear struct Probe { job: u64, port: u16, deadline_ns: u64, fd: std.os.Fd }
+/// Longest wait between checks for Ctrl-C.
+const MAX_WAIT_NS: u64 = 100_000_000
+
+pub struct Scan { pub hosts: Vec<core.HostResult>, pub complete: bool }
 
 @derive(Copy)
-enum Outcome { Open, Closed, Filtered, Retry }
+struct Job { index: u64, attempt: u64 = 0 }
+
+linear struct Probe { job: Job, started_ns: u64, deadline_ns: u64, fd: std.os.Fd }
+
+@derive(Copy)
+enum Outcome { Open, Closed, Filtered, SelfConnected, Exhausted, Failed(core.HostError) }
 
 linear enum Started { Waiting(std.os.Fd), Done(Outcome) }
 
-/// Fails for errors that concern this machine or its network, not the port.
+struct State {
+    addrs: Vec<std.sys.IpAddr>,
+    ports: Vec<u16>,
+    settings: core.Settings,
+    hosts: Vec<core.HostResult>,
+    rtts: Vec<core.Rtt>,
+    window: core.Window,
+    next: u64 = 0,
+    again: Vec<Job> = [],
+}
+
 priv fn outcome_of(err: std.sys.IoError) -> Outcome fails { std.sys.IoError } {
     match err.kind {
         .TimedOut => .Filtered,
+        .Denied | .NotPermitted => .Failed(.Denied),
         .Other(code) if code == std.os.ECONNREFUSED || code == std.os.ECONNRESET => .Closed,
         .Other(code) if code == std.os.EHOSTUNREACH => .Filtered,
+        .Other(code) if code == std.os.ENETUNREACH => .Failed(.Unreachable),
+        .Other(code) if code == std.os.EMFILE || code == std.os.ENFILE || code == std.os.EADDRNOTAVAIL || code == std.os.ENOBUFS => .Exhausted,
         _ => fail err.clone(),
     }
 }
@@ -28,14 +49,16 @@ priv fn start(addr: std.sys.SocketAddr) -> Started needs { std.sys.Net } fails {
     }
 }
 
-priv fn finish(probe: Probe) -> Outcome needs { std.sys.Net } fails { std.sys.IoError } {
-    try {
-        std.sys.Net.connect_finish(probe.fd)?
+priv fn finish(fd: std.os.Fd, port: u16) -> Outcome needs { std.sys.Net } fails { std.sys.IoError } {
+    let outcome = try {
+        std.sys.Net.connect_finish(fd)?
         // A local socket can connect to itself if it was given the target port.
-        if std.sys.Net.local_port(probe.fd)? == probe.port { .Retry } else { .Open }
+        if std.sys.Net.local_port(fd)? == port { Outcome.SelfConnected } else { Outcome.Open }
     } catch {
         err => outcome_of(err)?,
     }
+    // After the connection has started, a router's rejection concerns this port only.
+    if outcome is .Failed(_) { .Filtered } else { outcome }
 }
 
 priv fn close(mut poll: std.sys.Poller, move probe: Probe) needs { std.sys.Net, std.sys.Poll } {
@@ -44,82 +67,144 @@ priv fn close(mut poll: std.sys.Poller, move probe: Probe) needs { std.sys.Net, 
     std.sys.Net.close_quiet(move fd)
 }
 
-priv fn record(mut host: core.HostResult, port: u16, outcome: Outcome) {
-    match outcome {
-        .Open => host.open.push(core.OpenPort { port }),
-        .Closed => host.closed += 1,
-        .Filtered => host.filtered += 1,
-        .Retry => {},
+priv fn close_all(move probes: Vec<Probe>) needs { std.sys.Net } {
+    probes.drain_with { move probe =>
+        let Probe { fd, .. } = move probe
+        std.sys.Net.close_quiet(move fd)
     }
 }
 
-priv fn wait_ns(probes: Vec<Probe>, pacer: core.Pacer, can_start: bool, now_ns: u64) -> u64 {
-    let until = if can_start { now_ns + pacer.wait_ns(now_ns) } else { std.u64.MAX }
-    for probe in probes { until = std.num.min(until, probe.deadline_ns) }
-    if until > now_ns { until - now_ns } else { 0 }
+priv fn State.host_of(s: State, job: Job) -> u64 { job.index % s.addrs.len() }
+
+priv fn State.port_of(s: State, job: Job) -> u16 { s.ports[job.index / s.addrs.len()] }
+
+/// The next job, skipping hosts that cannot be scanned.
+priv fn State.take_job(mut s: State) -> Option<Job> {
+    let total = s.addrs.len() * s.ports.len()
+    loop {
+        let job = s.again.pop() ?? {
+            if s.next == total { return .None }
+            s.next += 1
+            Job { index: s.next - 1 }
+        }
+        if s.hosts[s.host_of(job)].error is .None { return .Some(job) }
+        continue
+    }
 }
 
-/// Connects to every port on every address. Each open port is listed in ascending order.
-pub fn scan(addrs: Vec<std.sys.IpAddr>, ports: Vec<u16>, settings: core.Settings) -> Vec<core.HostResult>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let hosts = [core.HostResult { address: addr.text() } for addr in addrs]
-    let total = addrs.len() * ports.len()
-    let next: u64 = 0
-    let retries: Vec<u64> = []
-    let ready: Vec<std.sys.PollEvent> = []
-    let pacer = core.Pacer.new(settings.rate, std.sys.Clock.now())
+/// Early attempts use the measured round trip. The last one waits the full timeout.
+priv fn State.timeout_ns(s: State, job: Job) -> u64 {
+    let full = s.settings.timeout_ms * 1_000_000
+    if job.attempt == s.settings.retries { full } else { s.rtts[s.host_of(job)].timeout_ns(full) }
+}
+
+priv fn State.answered(mut s: State, job: Job, rtt_ns: u64) {
+    s.rtts[s.host_of(job)].observe(rtt_ns)
+    if job.attempt > 0 { s.window.lost() } else { s.window.answered() }
+}
+
+priv fn State.settle(mut s: State, job: Job, outcome: Outcome, rtt_ns: u64, in_flight: u64) {
+    let host = s.host_of(job)
+    match outcome {
+        .Open => {
+            s.hosts[host].open.push(core.OpenPort { port: s.port_of(job) })
+            s.answered(job, rtt_ns)
+        },
+        .Closed => {
+            s.hosts[host].closed += 1
+            s.answered(job, rtt_ns)
+        },
+        .Filtered if job.attempt < s.settings.retries => s.again.push(Job { index: job.index, attempt: job.attempt + 1 }),
+        .Filtered => s.hosts[host].filtered += 1,
+        .SelfConnected => s.again.push(job),
+        .Exhausted => {
+            s.window.exhausted(in_flight)
+            s.again.push(job)
+        },
+        .Failed(error) => s.hosts[host].error = .Some(error),
+    }
+}
+
+/// Connects to every port on every host. The first Ctrl-C stops new connections
+/// and waits for those in flight; a second one stops at once.
+pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings) -> Scan
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
+    let s = State {
+        addrs: [host.addr for host in hosts],
+        ports: ports.clone(),
+        settings,
+        hosts: [core.HostResult { target: host.target.clone(), address: host.addr.text() } for host in hosts],
+        rtts: [core.Rtt.new() for _ in hosts],
+        window: core.Window.new(settings.batch),
+    }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move signals) ?? ()
     let poll = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poll) ?? ()
     let probes: Vec<Probe> = Vec.new_linear()
-    defer drop_all(move probes)
+    defer close_all(move probes)
+    let ready: Vec<std.sys.PollEvent> = []
+    let pacer = core.Pacer.new(settings.rate, std.sys.Clock.now())
+    let last_start = std.sys.Clock.now()
+    let pending = s.take_job()
+    let stopping = false
 
-    while true {
+    while !probes.is_empty() || (pending is .Some(_) && !stopping) {
         let now = std.sys.Clock.now()
-        while probes.len() < settings.batch && (next < total || !retries.is_empty()) && pacer.take(now) {
-            let job = retries.pop() ?? { next += 1; next - 1 }
-            let host = job % addrs.len()
-            let port = ports[job / addrs.len()]
-            match start(std.sys.SocketAddr.from_ip(addrs[host], port))? {
-                .Done(outcome) => record(mut hosts[host], port, outcome),
+        while !stopping && probes.len() < s.window.size() && pacer.ready(now) {
+            let .Some(job) = pending else { break }
+            pacer.advance(now)
+            match start(std.sys.SocketAddr.from_ip(s.addrs[s.host_of(job)], s.port_of(job)))? {
+                .Done(outcome) => {
+                    if !(outcome is .Exhausted) {
+                        last_start = now
+                    } else if probes.is_empty() && now - last_start > settings.timeout_ms * 1_000_000 {
+                        fail std.sys.io(.Other(std.os.EMFILE), "connect")
+                    }
+                    s.settle(job, outcome, 0, probes.len())
+                },
                 .Waiting(fd) => {
-                    let token = std.sys.Token { raw: job }
+                    let token = std.sys.Token { raw: job.index }
                     let registered = try std.sys.Poll.register_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Writable))
-                    probes.push_linear(Probe { job, port, deadline_ns: now + settings.timeout_ms * 1_000_000, fd: move fd })
+                    probes.push_linear(Probe { job, started_ns: now, deadline_ns: now + s.timeout_ns(job), fd: move fd })
                     registered?
+                    last_start = now
                 },
             }
+            pending = s.take_job()
         }
 
-        let more = next < total || !retries.is_empty()
-        if probes.is_empty() && !more { break }
-        let can_start = more && probes.len() < settings.batch
-        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(wait_ns(probes, pacer, can_start, now)))?
+        if probes.is_empty() && pending is .None { break }
+        let until = now + MAX_WAIT_NS
+        if !stopping && pending is .Some(_) && probes.len() < s.window.size() {
+            until = std.num.min(until, now + pacer.wait_ns(now))
+        }
+        for probe in probes { until = std.num.min(until, probe.deadline_ns) }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(if until > now { until - now } else { 0 }))?
+
+        if std.sys.Signals.try_recv(signals)? is .Some(_) {
+            if stopping { break }
+            stopping = true
+        }
+
         let woke = std.sys.Clock.now()
         let i: u64 = 0
         while i < probes.len() {
             let job = probes[i].job
-            let done = ready.any { ev => ev.token.raw == job }
+            let done = ready.any { event => event.token.raw == job.index }
             if !done && woke < probes[i].deadline_ns {
                 i += 1
                 continue
             }
             let .Ok(probe) = try probes.swap_remove(i) else { break }
-            let outcome = try { if done { finish(probe)? } else { Outcome.Filtered } }
-            let port = probe.port
+            let rtt_ns = woke - probe.started_ns
+            let outcome = try { if done { finish(probe.fd, s.port_of(job))? } else { Outcome.Filtered } }
             close(mut poll, move probe)
-            match outcome? {
-                .Retry => retries.push(job),
-                result => record(mut hosts[job % addrs.len()], port, result),
-            }
+            s.settle(job, outcome?, rtt_ns, probes.len())
         }
+        if pending is .None { pending = s.take_job() }
     }
-    for host in mut hosts { host.open.sort_by { a, b => a.port.cmp(b.port) } }
-    hosts
-}
 
-priv fn drop_all(move probes: Vec<Probe>) needs { std.sys.Net } {
-    probes.drain_with { move probe =>
-        let Probe { fd, .. } = move probe
-        std.sys.Net.close_quiet(move fd)
-    }
+    for host in mut s.hosts { host.open.sort_by { a, b => a.port.cmp(b.port) } }
+    Scan { complete: !stopping, hosts: move s.hosts }
 }

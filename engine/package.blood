@@ -2,5 +2,6 @@ Package {
     name: "engine"
     version: "0.0.0"
     caps: []
+    test_caps: [.Net, .Process]
     deps: [Dep { name: "core", caps: [] }]
 }

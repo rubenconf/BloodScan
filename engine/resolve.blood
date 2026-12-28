@@ -1,0 +1,46 @@
+namespace engine
+
+/// Ctrl-C arrived before the scan began.
+@derive(Copy)
+pub struct Interrupted {}
+
+/// Picks one address for a name: the first, in resolver order, that answers on
+/// one of the ports about to be scanned.
+priv fn choose(name: str, addrs: Vec<std.sys.IpAddr>, ports: Vec<u16>, settings: core.Settings) -> std.sys.IpAddr
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { Interrupted, std.sys.IoError } {
+    if addrs.len() == 1 { return addrs[0] }
+    let hosts = [core.Host { target: name.clone(), addr } for addr in addrs]
+    let sample = ports.slice(0, std.num.min(ports.len(), 2))
+    let found = scan(hosts, sample, core.Settings { retries: 0, ..settings })?
+    if !found.complete { fail Interrupted {} }
+    for i in 0..addrs.len() {
+        if found.hosts[i].closed > 0 || !found.hosts[i].open.is_empty() { return addrs[i] }
+    }
+    for i in 0..addrs.len() {
+        if found.hosts[i].error is .None { return addrs[i] }
+    }
+    addrs[0]
+}
+
+priv fn lookup(name: str) -> Vec<std.sys.IpAddr> needs { std.sys.Dns } fails { std.sys.DnsError } {
+    let addrs: Vec<std.sys.IpAddr> = []
+    for text in std.sys.Dns.resolve(name)? {
+        if (try std.sys.IpAddr.parse(text)) is .Ok(addr) && !addrs.contains(addr) { addrs.push(addr) }
+    }
+    if addrs.is_empty() { fail .NotFound(name.clone()) }
+    addrs
+}
+
+/// Resolves names and drops repeated addresses.
+pub fn resolve(targets: Vec<core.Target>, ports: Vec<u16>, settings: core.Settings) -> Vec<core.Host>
+    needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { Interrupted, std.sys.DnsError, std.sys.IoError } {
+    let hosts: Vec<core.Host> = []
+    for target in targets {
+        let host = match target {
+            .Address(addr) => core.Host { target: addr.text(), addr },
+            .Name(name) => core.Host { target: name.clone(), addr: choose(name, lookup(name)?, ports, settings)? },
+        }
+        if !hosts.any({ known => known.addr == host.addr }) { hosts.push(move host) }
+    }
+    hosts
+}
