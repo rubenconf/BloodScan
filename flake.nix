@@ -1,5 +1,5 @@
 {
-  description = "BloodScan: TCP port scanner written in Blood (development environment)";
+  description = "BloodScan: TCP port scanner written in Blood";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
@@ -64,10 +64,82 @@
             mainProgram = "blood";
           };
         };
+
+      # The system libLLVM is incompatible with the glibc from nixpkgs.
+      llvmEnv =
+        pkgs:
+        pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          BLOOD_LIBLLVM = "${pkgs.lib.getLib pkgs.llvmPackages.libllvm}/lib/libLLVM.so";
+        };
+
+      mkStab =
+        pkgs: archive:
+        let
+          blood = mkBlood pkgs archive;
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./cli
+              ./core
+              ./engine
+              ./package.lock
+              ./workspace.blood
+            ];
+          };
+          dependencies = pkgs.stdenvNoCC.mkDerivation {
+            name = "stab-dependencies";
+            inherit src;
+            nativeBuildInputs = [
+              blood
+              pkgs.cacert
+              pkgs.git
+            ];
+            BLOOD_TOOLCHAIN_AUTO = "0";
+            # The Git clone is left out because its contents vary.
+            buildPhase = ''
+              HOME=$TMPDIR BLOOD_PKG_CACHE=$TMPDIR/pkgs blood pkg fetch
+              mkdir $out
+              cp -r $TMPDIR/pkgs/. $out/
+              rm -rf $out/git
+            '';
+            dontInstall = true;
+            dontFixup = true;
+            outputHashMode = "recursive";
+            outputHash = "sha256-1FlwZ/BV0a1R5bNU3ylrcXvFVfhjMsXQdNwOYyw1aWQ=";
+          };
+        in
+        pkgs.clangStdenv.mkDerivation (
+          {
+            pname = "stab";
+            version = "0.0.0";
+            inherit src;
+            nativeBuildInputs = [
+              blood
+              pkgs.git
+            ];
+            BLOOD_TOOLCHAIN_AUTO = "0";
+            BLOOD_CC = "${pkgs.clangStdenv.cc}/bin/clang";
+            BLOOD_OFFLINE = "1";
+            buildPhase = ''
+              export HOME=$TMPDIR BLOOD_PKG_CACHE=$TMPDIR/pkgs
+              cp -r ${dependencies} $BLOOD_PKG_CACHE
+              chmod -R u+w $BLOOD_PKG_CACHE
+              blood build stab.main -o stab
+            '';
+            installPhase = "install -Dm755 stab $out/bin/stab";
+            meta = {
+              description = "TCP port scanner with service detection and scan comparison";
+              license = pkgs.lib.licenses.mit;
+              mainProgram = "stab";
+            };
+          }
+          // llvmEnv pkgs
+        );
     in
     {
       packages = forAllSystems (
         pkgs: archive: {
+          default = mkStab pkgs archive;
           blood = mkBlood pkgs archive;
         }
       );
@@ -85,11 +157,25 @@
 
               BLOOD_TOOLCHAIN_AUTO = "0";
             }
-            // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-              # The system libLLVM is incompatible with the glibc from nixpkgs.
-              BLOOD_LIBLLVM = "${pkgs.lib.getLib pkgs.llvmPackages.libllvm}/lib/libLLVM.so";
-            }
+            // llvmEnv pkgs
           );
+
+          bench = pkgs.mkShellNoCC {
+            packages = [
+              (mkBlood pkgs archive)
+              pkgs.dnsmasq
+              pkgs.dropbear
+              pkgs.iproute2
+              pkgs.nftables
+              pkgs.nginx
+              pkgs.nmap
+              pkgs.openssl
+              pkgs.python3
+              pkgs.redis
+              pkgs.rustscan
+              pkgs.time
+            ];
+          };
         }
       );
 
