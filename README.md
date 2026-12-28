@@ -4,7 +4,7 @@ A TCP port scanner written in [Blood](https://github.com/anomalyco/blood). The c
 
 > **Only scan systems you own or are explicitly authorised to test.**
 
-Status: early development. `stab` finds open TCP ports and identifies common services. Scan comparison is not implemented yet.
+Status: early development. `stab` finds open TCP ports and identifies common services, and compares scans.
 
 ## Usage
 
@@ -14,7 +14,7 @@ stab scan 192.168.1.0/28 -p 22,8000-8100
 stab scan --targets-file lab.txt --all --json
 ```
 
-Results go to stdout; the warning and effective settings go to stderr. Run `stab scan --help` for all options.
+Output is text by default, or `--json`, `--ndjson` or `--sarif`. Results go to stdout, or to a file with `--output`; the warning and effective settings go to stderr. Run `stab scan --help` for all options.
 
 | Profile | Open at once | Per second | Timeout | Retries |
 |---|---|---|---|---|
@@ -30,8 +30,8 @@ A hostname with several addresses is scanned on the first one that answers. Ctrl
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Every target was scanned |
-| 1 | Partial scan |
+| 0 | Every target was scanned, with no changes when comparing |
+| 1 | Partial scan, or changes found when comparing |
 | 2 | Usage error |
 | 3 | A hostname could not be resolved |
 | 4 | Permission denied |
@@ -48,6 +48,25 @@ A hostname with several addresses is scanned on the first one that answers. Ctrl
 - TLS services are named `tls`. `stab` does not decrypt anything, so it shows neither the certificate nor the protocol inside.
 
 Use `--no-fingerprint` to skip this step.
+
+## Comparing scans
+
+```sh
+stab scan localhost --json --output before.json
+stab scan localhost --diff before.json
+stab diff before.json after.json
+```
+
+```
+closed   web.test 21/tcp  ftp ready
+changed  web.test 22/tcp  ssh OpenSSH_9.6 -> ssh OpenSSH_9.7
+opened   web.test 443/tcp  tls TLS 1.3
+```
+
+- Only targets and ports covered by both scans are compared.
+- Services are compared by name and version. The raw answer is used only for unknown services, because it often contains dates or random values.
+- `closed` means the port no longer accepts connections; it may be filtered.
+- Ports that an unfinished scan may have missed are not reported as changes.
 
 ## Port list
 

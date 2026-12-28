@@ -9,3 +9,5 @@
 - Profiles, retries, adaptive batch size and timeout, and partial results on Ctrl-C.
 - Benchmark script.
 - Service detection with evidence and confidence, and `--no-fingerprint`.
+- `stab diff` and `stab scan --diff`.
+- NDJSON and SARIF output, and `--output`.
