@@ -1,0 +1,14 @@
+namespace stab
+
+pub const VERSION: str = "0.0.0"
+
+@derive(Copy, cli.Command)
+@cli.Command(
+    about: "Scan Targets And Banners: a TCP port scanner",
+    after_help: "Only scan systems you own or are explicitly authorised to test.",
+)
+pub struct Stab {}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    cli.run_as<Stab>("stab", VERSION) { _ => 0 }
+}

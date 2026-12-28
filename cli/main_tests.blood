@@ -1,0 +1,14 @@
+namespace stab
+
+test "help shows the authorised-use warning" {
+    let usage = try cli.parse_versioned<Stab>("stab", VERSION, ["--help"])
+    let .Err(u) = usage else { assert false; return }
+    assert u.code == 0
+    assert u.message.contains("explicitly authorised")
+}
+
+test "unknown flags are usage errors" {
+    let usage = try cli.parse_versioned<Stab>("stab", VERSION, ["--nope"])
+    let .Err(u) = usage else { assert false; return }
+    assert u.code == 2
+}

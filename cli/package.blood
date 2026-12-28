@@ -1,0 +1,6 @@
+Package {
+    name: "stab"
+    version: "0.0.0"
+    entry: "stab.main"
+    caps: [.Env, .Stdio]
+}
