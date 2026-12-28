@@ -5,7 +5,7 @@ predict scans over a network.
 
 - Date: 2026-12-28
 - Blood: blood 0.0.26 (#9278c48e, store vintage #33f2e756)
-- stab binary: 1138 KiB
+- stab binary: 1630 KiB
 - RustScan: not installed, not compared
 
 Time is the median of 3 runs and memory is the highest. Missed and wrong ports are totals over
@@ -13,6 +13,6 @@ all runs. The full scan is checked against 20 listeners opened by the script.
 
 | Scan | Seconds | Peak MiB | Missed | Wrong |
 |---|---|---|---|---|
-| stab, top 1000, careful | 2.00 | 17.4 | 0 | 0 |
-| stab, top 1000, ctf | 0.20 | 17.4 | 0 | 0 |
-| stab, all ports, maximum rate | 6.56 | 17.4 | 0 | 0 |
+| stab, top 1000, careful | 2.00 | 17.3 | 0 | 0 |
+| stab, top 1000, ctf | 0.20 | 17.3 | 0 | 0 |
+| stab, all ports, maximum rate | 6.56 | 17.3 | 0 | 0 |

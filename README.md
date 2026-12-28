@@ -4,7 +4,22 @@ A TCP port scanner written in [Blood](https://github.com/anomalyco/blood). The c
 
 > **Only scan systems you own or are explicitly authorised to test.**
 
-Status: early development. `stab` finds open TCP ports and identifies common services, and compares scans.
+`stab` finds open TCP ports, identifies the services behind them, and shows what changed since the last scan. It is one binary with no Nmap dependency.
+
+![Demo](demo/demo.gif)
+
+Status: early development. Read the [known limitations](#known-limitations) first.
+
+## Install
+
+There are no releases yet. Build from a checkout with [Nix](https://nixos.org/download/) (flakes enabled):
+
+```sh
+nix develop -c blood build stab.main -o stab
+./stab --help
+```
+
+The flake pins Blood 0.0.26 and Clang. Only Linux x86-64 has been tested; the flake also defines Linux ARM64 and macOS ARM64.
 
 ## Usage
 
@@ -68,13 +83,45 @@ opened   web.test 443/tcp  tls TLS 1.3
 - `closed` means the port no longer accepts connections; it may be filtered.
 - Ports that an unfinished scan may have missed are not reported as changes.
 
+## AI agents (MCP)
+
+`stab mcp` is an [MCP](https://modelcontextprotocol.io) server on stdin and stdout. It offers one tool, `scan`, which takes `targets`, `ports` and `profile`.
+
+```json
+{ "mcpServers": { "stab": { "command": "/path/to/stab", "args": ["mcp"] } } }
+```
+
+- The limits above apply. Only the `careful` and `gentle` profiles are available, and speed cannot be raised.
+- The tool cannot read or write files.
+- An agent can scan any address you can reach. Keep your client's approval prompt on, and check the targets.
+- Banners are written by the scanned hosts. The tool description tells the agent not to trust them, but that does not guarantee it.
+- One scan runs at a time and cannot be cancelled through MCP. Stopping the server ends it.
+
+## Comparison
+
+| | stab | Nmap | RustScan |
+|---|---|---|---|
+| Written in | Blood | C, C++, Lua | Rust |
+| Service detection | Built in, 11 protocols | Built in, far more protocols | Through Nmap |
+| Maturity | Early development | Decades of use | Established |
+| Licence | MIT | Nmap Public Source License | GPL-3.0 |
+
+Nmap also does UDP scans, SYN scans, OS detection and scripting; `stab` does none of these. Use Nmap when you need depth or proven results.
+
+## Known limitations
+
+- Blood is pre-alpha, and its MCP package is marked early. Expect bugs and breaking changes.
+- TCP connect scans only. They are visible to the target and usually logged.
+- TLS services show a version but no certificate, because Blood's TLS library is unaudited and `stab` does not use it.
+- FTP, POP3, IMAP, MySQL, Redis, PostgreSQL and DNS detection is tested with sample answers, not real servers.
+- Packet loss and slow networks are tested in simulation only.
+- Binaries built in the Nix shell depend on `/nix/store`, so they do not run on machines without it.
+
 ## Port list
 
 The default port list is our own: common service defaults, then ports from the [IANA registry](https://www.iana.org/assignments/service-names-port-numbers) (CC0). `tools/top_ports.py` generates it.
 
 ## Development
-
-Requires [Nix](https://nixos.org/download/) with flakes enabled. The flake provides Blood 0.0.26 and Clang.
 
 ```sh
 nix develop
@@ -84,6 +131,8 @@ blood build stab.main -o stab
 ```
 
 Benchmark results are in [BENCHMARKS.md](BENCHMARKS.md); run `python3 bench/bench.py ./stab` to reproduce them.
+
+`demo/demo.sh` runs the demo above against servers it starts on localhost.
 
 See [SPIKE.md](SPIKE.md) for what Blood provides and its gaps.
 

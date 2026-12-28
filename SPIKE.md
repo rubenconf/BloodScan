@@ -15,7 +15,7 @@ Checked on Linux x86-64. "Tested" means run in a throwaway program against local
 | Addresses | `std.sys.IpAddr`, `SocketAddr` | Tested on loopback |
 | Task scopes | `scope`, `fork`, `with_timeout` | Signature |
 | CLI, JSON | `cli`, `std.json` | CLI tested, JSON signature |
-| MCP over stdio | `mcp.stdio` package (early) | Signature |
+| MCP over stdio | `mcp` and `mcp.stdio` packages (early) | Tested with the official Python client |
 
 The engine will use one poll loop with many sockets, not a task per port. Sockets are linear values, so the compiler rejects code that forgets to close one.
 

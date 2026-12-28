@@ -11,3 +11,5 @@
 - Service detection with evidence and confidence, and `--no-fingerprint`.
 - `stab diff` and `stab scan --diff`.
 - NDJSON and SARIF output, and `--output`.
+- `stab mcp`: an MCP server with one scan tool.
+- Demo script.
