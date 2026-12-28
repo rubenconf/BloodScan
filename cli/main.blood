@@ -77,9 +77,12 @@ pub struct DiffArgs {
     json: bool,
 }
 
-@derive(Copy, cli.Command)
+@derive(cli.Command)
 @cli.Command(about: "Serve the scanner to AI agents over MCP (stdio)")
-pub struct McpArgs {}
+pub struct McpArgs {
+    @cli.Command(value_name: "TARGET", help: "Let agents scan this hostname, address or CIDR range; repeatable [default: this machine only]")
+    allow: Vec<str>,
+}
 
 struct FileError { path: str, reason: str }
 
@@ -268,7 +271,7 @@ pub fn main() -> u8 needs { std.sys.Env, ScanSystem, std.sys.Fs } {
         match command {
             .Scan(args) => run(args),
             .Diff(args) => run_diff(args),
-            .Mcp(_) => run_mcp(),
+            .Mcp(args) => run_mcp(args),
         }
     }
 }

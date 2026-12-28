@@ -179,3 +179,24 @@ test "host errors round-trip" {
     assert report.text().contains("network unreachable")
     assert report.text().contains("Incomplete")
 }
+
+priv fn allows(allowed: Vec<str>, target: str) -> bool fails { BadTarget } {
+    let entries: Vec<Target> = []
+    for text in allowed {
+        for entry in move parse_target(text)? { entries.push(entry) }
+    }
+    is_allowed(parse_target(target)?[0], entries)
+}
+
+test "only this machine is allowed by default" {
+    for target in ["127.0.0.1", "127.9.9.9", "::1", "localhost"] { assert allows([], target)? }
+    for target in ["10.0.0.1", "0.0.0.0", "128.0.0.1", "::", "::2", "::ffff:10.0.0.1", "lab.test"] { assert !allows([], target)? }
+}
+
+test "allowed targets match exactly" {
+    assert allows(["10.0.0.0/24"], "10.0.0.7")?
+    assert !allows(["10.0.0.0/24"], "10.0.1.7")?
+    assert allows(["10.0.0.1", "lab.test"], "lab.test")?
+    assert !allows(["lab.test"], "sub.lab.test")?
+    assert !allows(["lab.test"], "10.0.0.1")?
+}

@@ -75,3 +75,26 @@ pub fn target_lines(text: str) -> Vec<str> {
     }
     targets
 }
+
+priv fn is_loopback(addr: std.sys.IpAddr) -> bool {
+    match addr {
+        .V4(ip) => ip.bits() >> 24 == 127,
+        .V6(ip) => ip.hi == 0 && ip.lo == 1,
+    }
+}
+
+/// Whether a target is this machine or in the allowed list. Hostnames must be
+/// listed by name, so this needs no lookup.
+pub fn is_allowed(target: Target, allowed: Vec<Target>) -> bool {
+    match target {
+        .Address(addr) => is_loopback(addr) || allowed.any({ entry => if entry is .Address(known) { known == addr } else { false } }),
+        .Name(name) => name == "localhost" || allowed.any({ entry => if entry is .Name(known) { known == name } else { false } }),
+    }
+}
+
+pub fn Target.text(t: Target) -> str {
+    match t {
+        .Address(addr) => addr.text(),
+        .Name(name) => name.clone(),
+    }
+}

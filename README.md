@@ -91,9 +91,9 @@ opened   web.test 443/tcp  tls TLS 1.3
 { "mcpServers": { "stab": { "command": "/path/to/stab", "args": ["mcp"] } } }
 ```
 
+- Agents can scan only this machine by default. Permit other targets with `--allow`, once per hostname, address or range up to `/24`: `"args": ["mcp", "--allow", "192.168.1.0/24"]`. Hostnames must be allowed by name.
 - The limits above apply. Only the `careful` and `gentle` profiles are available, and speed cannot be raised.
 - The tool cannot read or write files.
-- An agent can scan any address you can reach. Keep your client's approval prompt on, and check the targets.
 - Banners are written by the scanned hosts. The tool description tells the agent not to trust them, but that does not guarantee it.
 - One scan runs at a time and cannot be cancelled through MCP. Stopping the server ends it.
 
