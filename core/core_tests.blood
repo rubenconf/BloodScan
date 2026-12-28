@@ -1,0 +1,96 @@
+namespace core
+
+priv fn ports_error(spec: str) -> str {
+    try { let _ = parse_ports(spec)?; "accepted" } catch { BadPorts { reason, .. } => reason }
+}
+
+test "ports are sorted and unique" {
+    assert parse_ports("443, 22,80-82,81")? == [22, 80, 81, 82, 443]
+    assert parse_ports("65535")? == [65535]
+    assert parse_ports("1-65535")? == all_ports()
+}
+
+test "bad ports are refused" {
+    for spec in ["", "0", "65536", "http", "22,", "-", "80-", "1-2-3", "-1", "99999999999999999999"] {
+        assert ports_error(spec) != "accepted"
+    }
+    assert ports_error("90-80") == "range is reversed"
+}
+
+test "formatted ports parse back" (seed: u64, mut tape: std.Tape) {
+    let want: Vec<u16> = [(tape.pick(65535) + 1).to_u16() for _ in 0u64..20]
+    let spec = std.text.join(["$port" for port in want], ",")
+    want.sort()
+    want.dedup()
+    assert parse_ports(spec)? == want
+}
+
+test "top ports are unique and start with the most common" {
+    let top = top_ports(1000)?
+    assert top.len() == 1000
+    assert top_ports(3)? == [80, 443, 22]
+    top.sort()
+    top.dedup()
+    assert top.len() == 1000
+    assert (try top_ports(0)).is_err()
+    assert (try top_ports(1001)).is_err()
+}
+
+test "excluded ports are removed in order" {
+    assert without_ports([80, 443, 22], [443, 9]) == [80, 22]
+}
+
+test "targets" {
+    assert parse_targets(["127.0.0.1", "::1", "127.0.0.1"])?.len() == 2
+    for text in ["", "256.0.0.1", "1.2.3", "10.0.0.0/8", "example.com", ":::1"] {
+        assert (try parse_target(text)).is_err()
+    }
+}
+
+test "too many targets are refused" {
+    let texts = ["10.0.${i / 256}.${i % 256}" for i in 0u64..257]
+    assert (try parse_targets(texts)).is_err()
+}
+
+test "settings limits" {
+    Settings {}.validate()?
+    assert (try Settings { batch: 0 }.validate()).is_err()
+    assert (try Settings { batch: MAX_BATCH + 1 }.validate()).is_err()
+    assert (try Settings { rate: MAX_RATE + 1 }.validate()).is_err()
+    assert (try Settings { timeout_ms: 0 }.validate()).is_err()
+}
+
+test "pacer never exceeds its rate by more than the catch-up burst" (seed: u64, mut tape: std.Tape) {
+    let pacer = Pacer.new(1000, 0)
+    let now: u64 = 0
+    let taken: u64 = 0
+    for _ in 0u64..200 {
+        now += tape.pick(50_000_000)
+        while pacer.take(now) { taken += 1 }
+        assert taken <= now / 1_000_000 + 1
+    }
+}
+
+test "pacer limits the burst after a stall" {
+    let pacer = Pacer.new(1000, 0)
+    let taken: u64 = 0
+    while pacer.take(5_000_000_000) { taken += 1 }
+    assert taken == 21
+    assert pacer.wait_ns(5_000_000_000) == 1_000_000
+}
+
+priv fn sample() -> Report {
+    Report {
+        settings: Settings {},
+        elapsed_ms: 12,
+        hosts: [HostResult { address: "127.0.0.1", open: [OpenPort { port: 22 }, OpenPort { port: 80 }], closed: 7, filtered: 1 }],
+    }
+}
+
+test "text report" {
+    assert sample().text() == "127.0.0.1\n  22/tcp open\n  80/tcp open\n  2 open, 7 closed, 1 filtered\n\nFinished in 12 ms\n"
+}
+
+test "JSON report round-trips" {
+    assert std.json.decode<Report>(sample().json())? == sample()
+}

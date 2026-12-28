@@ -1,0 +1,49 @@
+namespace core
+
+@derive(Eq, Show)
+pub struct BadPorts { pub text: str, pub reason: str }
+
+priv fn parse_port(text: str) -> u16 fails { BadPorts } {
+    let port = std.num.parse_u16(text) ?? 0
+    if port == 0 { fail BadPorts { text: text.clone(), reason: "expected a port from 1 to 65535" } }
+    port
+}
+
+/// Parses `22,80,8000-8100` into sorted, unique ports.
+pub fn parse_ports(spec: str) -> Vec<u16> fails { BadPorts } {
+    let ports: Vec<u16> = []
+    for item in spec.split(",") {
+        let part = item.trim()
+        if part.contains("-") {
+            let ends = part.split("-")
+            if ends.len() != 2 { fail BadPorts { text: part.clone(), reason: "expected START-END" } }
+            let first = parse_port(ends[0])?
+            let last = parse_port(ends[1])?
+            if first > last { fail BadPorts { text: part.clone(), reason: "range is reversed" } }
+            for port in first.to_u64()..=last.to_u64() { ports.push(port.to_u16()) }
+        } else {
+            ports.push(parse_port(part)?)
+        }
+    }
+    ports.sort()
+    ports.dedup()
+    ports
+}
+
+pub fn all_ports() -> Vec<u16> {
+    [port.to_u16() for port in 1u64..=65535]
+}
+
+/// The `count` most common ports, most common first.
+pub fn top_ports(count: u64) -> Vec<u16> fails { BadPorts } {
+    if count == 0 || count > TOP_PORTS.len() {
+        fail BadPorts { text: "$count", reason: "expected a count from 1 to ${TOP_PORTS.len()}" }
+    }
+    [TOP_PORTS[i] for i in 0..count]
+}
+
+pub fn without_ports(ports: Vec<u16>, excluded: Vec<u16>) -> Vec<u16> {
+    let skip: Set<u16> = Set.new()
+    for port in excluded { skip.insert(port) }
+    [port for port in ports if !skip.contains(port)]
+}

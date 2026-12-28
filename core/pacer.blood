@@ -1,0 +1,23 @@
+namespace core
+
+/// Lateness a pacer may make up for with a short burst.
+const MAX_CATCH_UP_NS: u64 = 20_000_000
+
+/// Spaces out events to a fixed rate.
+@derive(Copy)
+pub struct Pacer { priv interval_ns: u64, priv next_ns: u64 }
+
+pub fn Pacer.new(per_second: u64, now_ns: u64) -> Pacer {
+    Pacer { interval_ns: 1_000_000_000 / per_second, next_ns: now_ns }
+}
+
+pub fn Pacer.take(mut p: Pacer, now_ns: u64) -> bool {
+    if now_ns < p.next_ns { return false }
+    let earliest = if now_ns > MAX_CATCH_UP_NS { now_ns - MAX_CATCH_UP_NS } else { 0 }
+    p.next_ns = std.num.max(p.next_ns, earliest) + p.interval_ns
+    true
+}
+
+pub fn Pacer.wait_ns(p: Pacer, now_ns: u64) -> u64 {
+    if p.next_ns > now_ns { p.next_ns - now_ns } else { 0 }
+}

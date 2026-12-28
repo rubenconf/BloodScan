@@ -1,0 +1,26 @@
+namespace core
+
+pub const MAX_BATCH: u64 = 900
+pub const MAX_RATE: u64 = 10_000
+pub const MIN_TIMEOUT_MS: u64 = 50
+pub const MAX_TIMEOUT_MS: u64 = 10_000
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Settings {
+    pub batch: u64 = 100,
+    pub rate: u64 = 500,
+    pub timeout_ms: u64 = 1500,
+}
+
+@derive(Eq, Show)
+pub struct BadSetting { pub name: str, pub min: u64, pub max: u64 }
+
+priv fn check_range(name: str, value: u64, min: u64, max: u64) fails { BadSetting } {
+    if value < min || value > max { fail BadSetting { name: name.clone(), min, max } }
+}
+
+pub fn Settings.validate(s: Settings) fails { BadSetting } {
+    check_range("batch", s.batch, 1, MAX_BATCH)?
+    check_range("rate", s.rate, 1, MAX_RATE)?
+    check_range("timeout", s.timeout_ms, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)?
+}

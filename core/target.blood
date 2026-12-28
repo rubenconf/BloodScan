@@ -1,0 +1,26 @@
+namespace core
+
+pub const MAX_TARGETS: u64 = 256
+
+@derive(Eq, Show)
+pub struct BadTarget { pub text: str, pub reason: str }
+
+pub fn parse_target(text: str) -> std.sys.IpAddr fails { BadTarget } {
+    try { std.sys.IpAddr.parse(text)? } catch {
+        std.Malformed { .. } => fail BadTarget { text: text.clone(), reason: "expected an IPv4 or IPv6 address" },
+    }
+}
+
+/// Parses targets, dropping duplicates.
+pub fn parse_targets(texts: Vec<str>) -> Vec<std.sys.IpAddr> fails { BadTarget } {
+    let targets: Vec<std.sys.IpAddr> = []
+    for text in texts {
+        let target = parse_target(text)?
+        if !targets.contains(target) { targets.push(target) }
+    }
+    if targets.is_empty() { fail BadTarget { text: "", reason: "expected at least one address" } }
+    if targets.len() > MAX_TARGETS {
+        fail BadTarget { text: "${targets.len()} targets", reason: "the limit is $MAX_TARGETS per run" }
+    }
+    targets
+}

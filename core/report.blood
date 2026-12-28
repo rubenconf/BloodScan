@@ -1,0 +1,41 @@
+namespace core
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct OpenPort { pub port: u16 }
+
+@derive(Eq, Show, std.Json)
+pub struct HostResult {
+    pub address: str,
+    pub open: Vec<OpenPort> = [],
+    pub closed: u64 = 0,
+    pub filtered: u64 = 0,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Report {
+    pub version: u64 = 1,
+    pub settings: Settings,
+    pub elapsed_ms: u64,
+    pub hosts: Vec<HostResult>,
+}
+
+pub fn Report.json(r: Report) -> str {
+    let text = std.json.encode_pretty(r)
+    text.push("\n")
+    text
+}
+
+pub fn Report.text(r: Report) -> str {
+    let out = ""
+    for host in r.hosts {
+        out.push("${host.address}\n")
+        for entry in host.open { out.push("  ${entry.port}/tcp open\n") }
+        out.push("  ${host.open.len()} open, ${host.closed} closed, ${host.filtered} filtered\n\n")
+    }
+    out.push("Finished in ${r.elapsed_ms} ms\n")
+    out
+}
+
+pub fn describe(s: Settings, hosts: u64, ports: u64) -> str {
+    "Targets: $hosts, ports: $ports, batch: ${s.batch}, rate: ${s.rate}/s, timeout: ${s.timeout_ms} ms"
+}
