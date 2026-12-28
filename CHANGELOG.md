@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
 - Project skeleton, Nix development shell and CI.
 - `stab scan`: TCP connect scanning of IPv4 and IPv6 addresses, with text and JSON output.
@@ -15,3 +15,4 @@
 - Demo script.
 - Nix package: `nix run` and `nix profile install`.
 - Text output is a PORT / STATE / SERVICE / VERSION table, with `--plain` (or `--accessible`) and `NO_COLOR` for undecorated text.
+- Release packages: `.deb` and static `.tar.gz` for Linux x86-64.

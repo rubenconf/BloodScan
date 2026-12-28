@@ -87,7 +87,7 @@ opened   web.test 443/tcp  tls TLS 1.3
 - TLS services show a version but no certificate, because Blood's TLS library is unaudited and `stab` does not use it.
 - FTP, POP3, IMAP, MySQL and PostgreSQL detection is tested with sample answers, not real servers.
 - Packet loss and slow networks are tested in simulation only.
-- Binaries built in the Nix shell depend on `/nix/store`, so they do not run on machines without it.
+- Only Linux x86-64 has been tested. Binaries built with `blood build` in the Nix shell depend on `/nix/store`; use `nix build` for one that runs elsewhere.
 
 ## Port list
 
