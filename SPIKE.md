@@ -27,7 +27,7 @@ The engine will use one poll loop with many sockets, not a task per port. Socket
 | Arguments and `NO_COLOR` require `.Env` | Grant it to the CLI package only |
 | Reading the file-descriptor limit requires FFI | Cap the batch size and shrink it on `EMFILE` |
 | `Dns.resolve` takes no timeout | Rely on the system resolver's own timeout; Ctrl-C still works |
-| TLS is unaudited, and I found no way to skip certificate verification | Decide in Milestone 3; until then report TLS without certificate details |
+| TLS is unaudited, and I found no way to skip certificate verification | Send only a ClientHello and read the version from the reply; no certificate details |
 | Binaries built in the Nix shell depend on `/nix/store` | Build releases outside Nix |
 
 ## Capabilities

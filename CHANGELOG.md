@@ -8,3 +8,4 @@
 - Hostnames, CIDR ranges and `--targets-file`.
 - Profiles, retries, adaptive batch size and timeout, and partial results on Ctrl-C.
 - Benchmark script.
+- Service detection with evidence and confidence, and `--no-fingerprint`.

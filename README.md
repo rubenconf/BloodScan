@@ -4,7 +4,7 @@ A TCP port scanner written in [Blood](https://github.com/anomalyco/blood). The c
 
 > **Only scan systems you own or are explicitly authorised to test.**
 
-Status: early development. `stab` finds open TCP ports. Service detection and scan comparison are not implemented yet.
+Status: early development. `stab` finds open TCP ports and identifies common services. Scan comparison is not implemented yet.
 
 ## Usage
 
@@ -37,6 +37,19 @@ A hostname with several addresses is scanned on the first one that answers. Ctrl
 | 4 | Permission denied |
 | 5 | Network unreachable |
 | 6 | Other scan failure |
+
+## Service detection
+
+`stab` first listens for a greeting, then sends small, harmless requests. It recognises SSH, SMTP, FTP, POP3, IMAP, MySQL, HTTP, TLS, Redis, PostgreSQL and DNS. It never sends credentials.
+
+- Each request uses its own connection, reads at most 2 KiB, and stops at the timeout.
+- A port that matches no rule is reported as `unknown`, not guessed from its number.
+- JSON output includes the matching rule, a confidence level and the escaped answer.
+- TLS services are named `tls`. `stab` does not decrypt anything, so it shows neither the certificate nor the protocol inside.
+
+Use `--no-fingerprint` to skip this step.
+
+## Port list
 
 The default port list is our own: common service defaults, then ports from the [IANA registry](https://www.iana.org/assignments/service-names-port-numbers) (CC0). `tools/top_ports.py` generates it.
 
