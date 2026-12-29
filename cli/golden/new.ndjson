@@ -3,4 +3,4 @@
 {"event":"host","target":"web.test","address":"10.0.0.1","open":2,"closed":998,"filtered":0,"error":null}
 {"event":"port","target":"::1","address":"::1","port":80,"service":null,"banner":null}
 {"event":"host","target":"::1","address":"::1","open":1,"closed":999,"filtered":0,"error":null}
-{"event":"end","version":1,"settings":{"batch":100,"rate":500,"timeout_ms":1500,"retries":1},"ports":"1-1000","fingerprint":true,"complete":true,"elapsed_ms":2000}
+{"event":"end","version":1,"settings":{"batch":100,"rate":500,"timeout_ms":1500,"retries":1,"patient":true},"ports":"1-1000","fingerprint":true,"complete":true,"elapsed_ms":2000}

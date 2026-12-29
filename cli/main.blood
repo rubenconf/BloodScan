@@ -110,6 +110,7 @@ priv fn choose_settings(args: ScanArgs) -> core.Settings fails { core.BadSetting
         rate: args.rate ?? preset.rate,
         timeout_ms: args.timeout ?? preset.timeout_ms,
         retries: args.retries ?? preset.retries,
+        patient: preset.patient,
     }
     settings.validate()?
     settings

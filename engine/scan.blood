@@ -112,10 +112,12 @@ priv fn State.take_job(mut s: State) -> Option<Job> {
     }
 }
 
-/// Early attempts use the measured round trip. The last one waits the full timeout.
+/// Waits as long as the measured round trip suggests. A patient scan gives the
+/// last attempt the full timeout.
 priv fn State.timeout_ns(s: State, job: Job) -> u64 {
     let full = s.settings.timeout_ms * 1_000_000
-    if job.attempt == s.settings.retries { full } else { s.rtts[s.host_of(job)].timeout_ns(full) }
+    if s.settings.patient && job.attempt == s.settings.retries { return full }
+    s.rtts[s.host_of(job)].timeout_ns(job.attempt, full)
 }
 
 priv fn State.answered(mut s: State, job: Job, rtt_ns: u64) {

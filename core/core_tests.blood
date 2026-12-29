@@ -119,12 +119,12 @@ test "window never grows past what the system allowed" {
 
 test "timeouts follow the round trip within limits" {
     let rtt = Rtt.new()
-    assert rtt.timeout_ns(1_500_000_000) == 1_500_000_000
+    assert rtt.timeout_ns(0, 1_500_000_000) == 1_500_000_000
     for _ in 0u64..50 { rtt.observe(1_000_000) }
-    assert rtt.timeout_ns(1_500_000_000) == 100_000_000
+    assert rtt.timeout_ns(0, 1_500_000_000) == 100_000_000
     for _ in 0u64..50 { rtt.observe(400_000_000) }
-    assert rtt.timeout_ns(1_500_000_000) >= 400_000_000
-    assert rtt.timeout_ns(200_000_000) == 200_000_000
+    assert rtt.timeout_ns(0, 1_500_000_000) >= 400_000_000
+    assert rtt.timeout_ns(0, 200_000_000) == 200_000_000
 }
 
 test "pacer never exceeds its rate by more than the catch-up burst" (seed: u64, mut tape: std.Tape) {

@@ -13,10 +13,12 @@ pub struct Settings {
     pub rate: u64,
     pub timeout_ms: u64,
     pub retries: u64,
+    /// Whether the last attempt waits the whole timeout, however fast the host is.
+    pub patient: bool = true,
 }
 
 pub const CAREFUL: Settings = Settings { batch: 100, rate: 500, timeout_ms: 1500, retries: 1 }
-pub const CTF: Settings = Settings { batch: 900, rate: 5000, timeout_ms: 1000, retries: 1 }
+pub const CTF: Settings = Settings { batch: 4500, rate: 25_000, timeout_ms: 1000, retries: 1, patient: false }
 pub const GENTLE: Settings = Settings { batch: 10, rate: 20, timeout_ms: 3000, retries: 2 }
 
 @derive(Eq, Show)

@@ -17,7 +17,7 @@ On a terminal, text output adds a little personality. `--plain`, `--accessible`,
 | Profile | Open at once | Per second | Timeout | Retries |
 |---|---|---|---|---|
 | `careful` (default) | 100 | 500 | 1500 ms | 1 |
-| `ctf` | 900 | 5000 | 1000 ms | 1 |
+| `ctf` | 4500 | 25,000 | 1000 ms | 1 |
 | `gentle` | 10 | 20 | 3000 ms | 2 |
 
 `--batch`, `--rate`, `--timeout` and `--retries` override the profile. The batch size and timeout adapt below these limits when a network drops packets or answers quickly.
