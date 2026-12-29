@@ -188,6 +188,8 @@ pub fn is_complete(probe: Probe, answer: [u8]) -> bool {
         .Postgres => true,
         .Dns => answer.len() >= 2 && answer.len() >= 2 + number_be(answer, 0, 2),
         .Tls if answer[0] == 21 || answer[0] == 22 => answer.len() >= 5 && answer.len() >= 5 + number_be(answer, 3, 2),
+        // SSH servers may send binary data right after the version line.
+        _ if answer.starts_with(b"SSH-") => answer.any { byte => byte == '\n' },
         _ => answer[answer.len() - 1] == '\n' || mysql(answer) is .Some(_),
     }
 }

@@ -89,3 +89,9 @@ test "hostile answers never crash or leak control characters" (seed: u64, mut ta
         }
     }
 }
+
+test "an SSH greeting is complete after its version line" {
+    assert !is_complete(.Listen, b"SSH-2.0-dropbear")
+    assert is_complete(.Listen, b"SSH-2.0-dropbear\r\n\x00\x00\x01\xfc")
+    assert !is_complete(.Listen, b"220-first\r\nsecond")
+}
