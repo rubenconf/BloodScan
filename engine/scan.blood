@@ -10,6 +10,9 @@ const MAX_BURST: u64 = 64
 /// Shortest wait between checks for expired connections or a free rate slot.
 const MIN_WAIT_NS: u64 = 1_000_000
 
+/// Longest wait for scan answers while services are also being identified.
+const SHARED_WAIT_NS: u64 = 2_000_000
+
 pub struct Scan { pub hosts: Vec<core.HostResult>, pub complete: bool }
 
 @derive(Copy)
@@ -45,7 +48,7 @@ priv fn outcome_of(err: std.sys.IoError) -> Outcome fails { std.sys.IoError } {
     }
 }
 
-priv fn start(addr: std.sys.SocketAddr) -> Started needs { std.sys.Net } fails { std.sys.IoError } {
+fn start(addr: std.sys.SocketAddr) -> Started needs { std.sys.Net } fails { std.sys.IoError } {
     try {
         match std.sys.Net.connect_start(addr)? {
             .Connected { fd } => .Waiting(move fd),
@@ -72,7 +75,7 @@ priv fn finish(fd: std.os.Fd, port: u16) -> Outcome needs { std.sys.Net } fails 
 /// its place in the list changes.
 struct Slots { places: Vec<u64> = [], free: Vec<u64> = [] }
 
-priv fn Slots.take(mut slots: Slots, place: u64) -> u64 {
+fn Slots.take(mut slots: Slots, place: u64) -> u64 {
     let slot = slots.free.pop() ?? {
         slots.places.push(0)
         slots.places.len() - 1
@@ -147,9 +150,10 @@ priv fn State.settle(mut s: State, job: Job, outcome: Outcome, rtt_ns: u64, in_f
     }
 }
 
-/// Connects to every port on every host. The first Ctrl-C stops new connections
+/// Connects to every port on every host, and with `identify` asks each open port
+/// what it is while the scan goes on. Both share the rate and the batch. The first Ctrl-C stops new connections
 /// and waits for those in flight; a second one stops at once.
-pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings) -> Scan
+pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings, identify: bool = false) -> Scan
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
     let s = State {
         addrs: [host.addr for host in hosts],
@@ -168,15 +172,22 @@ pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings) -> 
     let slots = Slots {}
     let next_expiry = u64.MAX
     let ready: Vec<std.sys.PollEvent> = []
+    let answers: Vec<std.sys.PollEvent> = []
+    let desk = Desk { poll: std.sys.Poll.open()?, settings }
+    defer std.sys.Poll.close(mut desk.poll) ?? ()
+    let talks: Vec<Talk> = Vec.new_linear()
+    defer end_all(move talks)
     let pacer = core.Pacer.new(settings.rate, std.sys.Clock.now())
     let last_start = std.sys.Clock.now()
     let pending = s.take_job()
     let stopping = false
 
-    while !probes.is_empty() || (pending is .Some(_) && !stopping) {
+    while !probes.is_empty() || !talks.is_empty() || (!stopping && (pending is .Some(_) || desk.due(u64.MAX) is .Some(_))) {
         let now = std.sys.Clock.now()
+        let in_flight = probes.len() + talks.len()
+        if !stopping && in_flight < settings.batch { desk.start(mut talks, mut pacer, now, settings.batch - in_flight)? }
         let started: u64 = 0
-        while !stopping && started < MAX_BURST && probes.len() < s.window.size() && pacer.ready(now) {
+        while !stopping && started < MAX_BURST && probes.len() < s.window.size() && probes.len() + talks.len() < settings.batch && pacer.ready(now) {
             let .Some(job) = pending else { break }
             started += 1
             pacer.advance(now)
@@ -203,18 +214,30 @@ pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings) -> 
             pending = s.take_job()
         }
 
-        if probes.is_empty() && pending is .None { break }
+        if probes.is_empty() && talks.is_empty() && pending is .None && desk.due(u64.MAX) is .None { break }
         let until = now + MAX_WAIT_NS
         if !stopping && pending is .Some(_) && probes.len() < s.window.size() {
             let wait_ns = pacer.wait_ns(now)
             until = std.num.min(until, if wait_ns == 0 { now } else { now + std.num.max(wait_ns, MIN_WAIT_NS) })
         }
         until = std.num.min(until, next_expiry)
-        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(if until > now { until - now } else { 0 }))?
+        let is_scanning = !probes.is_empty() || pending is .Some(_)
+        if !stopping { until = std.num.min(until, desk.wake_ns(now, pacer, probes.len() + talks.len() < settings.batch)) }
+        if is_scanning && !talks.is_empty() { until = std.num.min(until, now + SHARED_WAIT_NS) }
+        let wait_ns = if until > now { until - now } else { 0 }
+        if is_scanning {
+            let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(wait_ns))?
+        } else {
+            ready.clear()
+        }
+        if !talks.is_empty() || !is_scanning { desk.collect(mut talks, mut s.hosts, mut answers, if is_scanning { 0 } else { wait_ns })? }
 
         if std.sys.Signals.try_recv(signals)? is .Some(_) {
             if stopping { break }
             stopping = true
+            while (try talks.pop()) is .Ok(talk) {
+                let _ = end(mut desk.poll, move talk)
+            }
         }
 
         let woke = std.sys.Clock.now()
@@ -227,7 +250,12 @@ pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings) -> 
             let rtt_ns = woke - probe.started_ns
             let outcome = try finish(probe.fd, s.port_of(job))
             close(mut poll, move probe)
-            s.settle(job, outcome?, rtt_ns, probes.len())
+            let result = outcome?
+            s.settle(job, result, rtt_ns, probes.len())
+            if identify && result is .Open {
+                let host = s.host_of(job)
+                desk.add(host, s.hosts[host].open.len() - 1, std.sys.SocketAddr.from_ip(s.addrs[host], s.port_of(job)), woke)
+            }
         }
         if woke >= next_expiry {
             next_expiry = u64.MAX

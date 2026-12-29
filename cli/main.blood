@@ -180,10 +180,7 @@ priv fn scan(req: Request, fingerprint: bool) -> core.Report needs { ScanSystem 
     std.sys.Stdio.eprintln(core.describe(req.settings, req.targets.len(), req.ports.len()))
     let started = std.sys.Clock.now()
     let hosts = engine.resolve(req.targets, req.ports, req.settings)?
-    let result = engine.scan(hosts, req.ports, req.settings)?
-    if fingerprint && result.complete {
-        result.complete = engine.fingerprint(mut result.hosts, hosts, req.settings)?
-    }
+    let result = engine.scan(hosts, req.ports, req.settings, fingerprint)?
     core.Report {
         settings: req.settings,
         ports: core.format_ports(req.ports),

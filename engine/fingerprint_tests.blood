@@ -27,15 +27,15 @@ priv fn identify_server(greeting: str, reply: str) -> core.OpenPort
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
-    let results: Vec<core.HostResult> = [core.HostResult { target: "127.0.0.1", address: "127.0.0.1", open: [core.OpenPort { port }] }]
     let hosts: Vec<core.Host> = [host("127.0.0.1")?]
+    let found: Vec<core.OpenPort> = []
     scope {
         let server = fork { serve(listener, greeting, reply) }
-        let done = try fingerprint(mut results, hosts, QUICK)
+        let result = try scan(hosts, [port], QUICK, true)
         server.cancel()
-        assert done?
+        found = result?.hosts[0].open.clone()
     }
-    results[0].open[0].clone()
+    found[0].clone()
 }
 
 priv fn name_of(entry: core.OpenPort) -> str {
@@ -67,31 +67,79 @@ test "an unrecognised answer is kept as evidence only" {
     }
 }
 
+/// Scans port 4000, where a service accepts connections but never speaks.
+priv fn scan_silent(settings: core.Settings) -> Scan
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, std.Malformed } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(4000), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    scan([host("127.0.0.1")?], [4000], settings, true)?
+}
+
 test "a silent service stays unknown and respects the deadline" {
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
-        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(4000), std.sys.ListenOptions {})?
-        defer std.sys.Net.close_quiet(move listener)
-        let results: Vec<core.HostResult> = [core.HostResult { target: "a", address: "a", open: [core.OpenPort { port: 4000 }] }]
-        assert fingerprint(mut results, [host("127.0.0.1")?], QUICK)?
-        assert results[0].open[0] == core.OpenPort { port: 4000 }
+        let result = scan_silent(QUICK)?
+        assert result.complete
+        assert result.hosts[0].open == [core.OpenPort { port: 4000 }]
+        assert std.sys.Clock.now() >= 900_000_000 && std.sys.Clock.now() < 1_000_000_000
+    }
+}
+
+test "an impatient scan overlaps the probes of a silent service" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
+        let result = scan_silent(core.Settings { timeout_ms: 1000, patient: false, ..QUICK })?
+        assert result.hosts[0].open == [core.OpenPort { port: 4000 }]
+        assert std.sys.Clock.now() >= 1_400_000_000 && std.sys.Clock.now() < 1_500_000_000
+    }
+}
+
+test "identification stays within the batch and the rate" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
+        let result = scan_silent(core.Settings { batch: 1, timeout_ms: 1000, patient: false, ..QUICK })?
+        assert result.hosts[0].open == [core.OpenPort { port: 4000 }]
+        assert std.sys.Clock.now() >= 3_000_000_000
+    }
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
+        let _ = scan_silent(core.Settings { rate: 1, timeout_ms: 1000, patient: false, ..QUICK })?
+        assert std.sys.Clock.now() >= 3_000_000_000
+    }
+}
+
+/// Only the first connection is accepted.
+layer AcceptsOnce: std.sys.Net needs { std.sys.Net, Attempts } {
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        if Attempts.next() > 0 { fail std.sys.io(.Other(std.os.ECONNREFUSED), "connect") }
+        std.sys.Net.connect_start(addr)?
+    }
+    ..
+}
+
+test "a port that closes after the scan stays listed as unknown" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, Attempts.Count(), AcceptsOnce } {
+        assert scan_silent(QUICK)?.hosts[0].open == [core.OpenPort { port: 4000 }]
+    }
+}
+
+/// Only the first connection gets a socket.
+layer OneSocket: std.sys.Net needs { std.sys.Net, Attempts } {
+    fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
+        if Attempts.next() > 0 { fail std.sys.io(.Other(std.os.EMFILE), "connect") }
+        std.sys.Net.connect_start(addr)?
+    }
+    ..
+}
+
+test "identification gives up when no socket is ever free" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, Attempts.Count(), OneSocket } {
+        assert scan_silent(QUICK)?.hosts[0].open == [core.OpenPort { port: 4000 }]
         assert std.sys.Clock.now() < 1_000_000_000
     }
 }
 
-test "a port that closes after the scan stays listed as unknown" {
-    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test } {
-        let results: Vec<core.HostResult> = [core.HostResult { target: "a", address: "a", open: [core.OpenPort { port: 4000 }] }]
-        assert fingerprint(mut results, [host("127.0.0.1")?], QUICK)?
-        assert results[0].open[0] == core.OpenPort { port: 4000 }
-    }
-}
-
 test "Ctrl-C stops identification and keeps the open ports" {
-    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, CtrlCRepeated } {
-        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(4000), std.sys.ListenOptions {})?
-        defer std.sys.Net.close_quiet(move listener)
-        let results: Vec<core.HostResult> = [core.HostResult { target: "a", address: "a", open: [core.OpenPort { port: 4000 }] }]
-        assert !fingerprint(mut results, [host("127.0.0.1")?], QUICK)?
-        assert results[0].open.len() == 1
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), FakeNet, std.sys.Signals.Test, Attempts.Count(), CtrlC } {
+        let result = scan_silent(core.Settings { timeout_ms: 5000, ..QUICK })?
+        assert !result.complete
+        assert result.hosts[0].open == [core.OpenPort { port: 4000 }]
+        assert std.sys.Clock.now() < 5_000_000_000
     }
 }
