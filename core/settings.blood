@@ -1,7 +1,7 @@
 namespace core
 
-pub const MAX_BATCH: u64 = 900
-pub const MAX_RATE: u64 = 10_000
+pub const MAX_BATCH: u64 = 4500
+pub const MAX_RATE: u64 = 50_000
 pub const MIN_TIMEOUT_MS: u64 = 50
 pub const MAX_TIMEOUT_MS: u64 = 10_000
 pub const MAX_RETRIES: u64 = 5

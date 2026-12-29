@@ -3,12 +3,19 @@ namespace engine
 /// Longest wait between checks for Ctrl-C.
 const MAX_WAIT_NS: u64 = 100_000_000
 
+/// Connections started before looking for answers, so that round trips are
+/// measured promptly.
+const MAX_BURST: u64 = 64
+
+/// Shortest wait between checks for expired connections or a free rate slot.
+const MIN_WAIT_NS: u64 = 1_000_000
+
 pub struct Scan { pub hosts: Vec<core.HostResult>, pub complete: bool }
 
 @derive(Copy)
 struct Job { index: u64, attempt: u64 = 0 }
 
-linear struct Probe { job: Job, started_ns: u64, deadline_ns: u64, fd: std.os.Fd }
+linear struct Probe { job: Job, slot: u64, started_ns: u64, deadline_ns: u64, fd: std.os.Fd }
 
 @derive(Copy)
 enum Outcome { Open, Closed, Filtered, SelfConnected, Exhausted, Failed(core.HostError) }
@@ -59,6 +66,19 @@ priv fn finish(fd: std.os.Fd, port: u16) -> Outcome needs { std.sys.Net } fails 
     }
     // After the connection has started, a router's rejection concerns this port only.
     if outcome is .Failed(_) { .Filtered } else { outcome }
+}
+
+/// Connections in flight. Each keeps its slot, which is its poll token, while
+/// its place in the list changes.
+struct Slots { places: Vec<u64> = [], free: Vec<u64> = [] }
+
+priv fn Slots.take(mut slots: Slots, place: u64) -> u64 {
+    let slot = slots.free.pop() ?? {
+        slots.places.push(0)
+        slots.places.len() - 1
+    }
+    slots.places[slot] = place
+    slot
 }
 
 priv fn close(mut poll: std.sys.Poller, move probe: Probe) needs { std.sys.Net, std.sys.Poll } {
@@ -143,6 +163,8 @@ pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings) -> 
     defer std.sys.Poll.close(mut poll) ?? ()
     let probes: Vec<Probe> = Vec.new_linear()
     defer close_all(move probes)
+    let slots = Slots {}
+    let next_expiry = u64.MAX
     let ready: Vec<std.sys.PollEvent> = []
     let pacer = core.Pacer.new(settings.rate, std.sys.Clock.now())
     let last_start = std.sys.Clock.now()
@@ -151,8 +173,10 @@ pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings) -> 
 
     while !probes.is_empty() || (pending is .Some(_) && !stopping) {
         let now = std.sys.Clock.now()
-        while !stopping && probes.len() < s.window.size() && pacer.ready(now) {
+        let started: u64 = 0
+        while !stopping && started < MAX_BURST && probes.len() < s.window.size() && pacer.ready(now) {
             let .Some(job) = pending else { break }
+            started += 1
             pacer.advance(now)
             match start(std.sys.SocketAddr.from_ip(s.addrs[s.host_of(job)], s.port_of(job)))? {
                 .Done(outcome) => {
@@ -164,9 +188,12 @@ pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings) -> 
                     s.settle(job, outcome, 0, probes.len())
                 },
                 .Waiting(fd) => {
-                    let token = std.sys.Token { raw: job.index }
+                    let slot = slots.take(probes.len())
+                    let token = std.sys.Token { raw: slot }
+                    let deadline_ns = now + s.timeout_ns(job)
+                    next_expiry = std.num.min(next_expiry, deadline_ns)
                     let registered = try std.sys.Poll.register_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Writable))
-                    probes.push_linear(Probe { job, started_ns: now, deadline_ns: now + s.timeout_ns(job), fd: move fd })
+                    probes.push_linear(Probe { job, slot, started_ns: now, deadline_ns, fd: move fd })
                     registered?
                     last_start = now
                 },
@@ -177,9 +204,10 @@ pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings) -> 
         if probes.is_empty() && pending is .None { break }
         let until = now + MAX_WAIT_NS
         if !stopping && pending is .Some(_) && probes.len() < s.window.size() {
-            until = std.num.min(until, now + pacer.wait_ns(now))
+            let wait_ns = pacer.wait_ns(now)
+            until = std.num.min(until, if wait_ns == 0 { now } else { now + std.num.max(wait_ns, MIN_WAIT_NS) })
         }
-        for probe in probes { until = std.num.min(until, probe.deadline_ns) }
+        until = std.num.min(until, next_expiry)
         let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(if until > now { until - now } else { 0 }))?
 
         if std.sys.Signals.try_recv(signals)? is .Some(_) {
@@ -188,19 +216,33 @@ pub fn scan(hosts: Vec<core.Host>, ports: Vec<u16>, settings: core.Settings) -> 
         }
 
         let woke = std.sys.Clock.now()
-        let i: u64 = 0
-        while i < probes.len() {
-            let job = probes[i].job
-            let done = ready.any { event => event.token.raw == job.index }
-            if !done && woke < probes[i].deadline_ns {
-                i += 1
-                continue
-            }
-            let .Ok(probe) = try probes.swap_remove(i) else { break }
+        for event in ready {
+            let place = slots.places[event.token.raw]
+            let .Ok(probe) = try probes.swap_remove(place) else { continue }
+            if place < probes.len() { slots.places[probes[place].slot] = place }
+            slots.free.push(probe.slot)
+            let job = probe.job
             let rtt_ns = woke - probe.started_ns
-            let outcome = try { if done { finish(probe.fd, s.port_of(job))? } else { Outcome.Filtered } }
+            let outcome = try finish(probe.fd, s.port_of(job))
             close(mut poll, move probe)
             s.settle(job, outcome?, rtt_ns, probes.len())
+        }
+        if woke >= next_expiry {
+            next_expiry = u64.MAX
+            let place: u64 = 0
+            while place < probes.len() {
+                if woke < probes[place].deadline_ns {
+                    next_expiry = std.num.min(next_expiry, std.num.max(probes[place].deadline_ns, woke + MIN_WAIT_NS))
+                    place += 1
+                    continue
+                }
+                let .Ok(probe) = try probes.swap_remove(place) else { break }
+                if place < probes.len() { slots.places[probes[place].slot] = place }
+                slots.free.push(probe.slot)
+                let job = probe.job
+                close(mut poll, move probe)
+                s.settle(job, .Filtered, 0, probes.len())
+            }
         }
         if pending is .None { pending = s.take_job() }
     }

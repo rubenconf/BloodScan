@@ -22,7 +22,7 @@ On a terminal, text output adds a little personality. `--plain`, `--accessible`,
 
 `--batch`, `--rate`, `--timeout` and `--retries` override the profile. The batch size and timeout adapt below these limits when a network drops packets or answers quickly.
 
-Limits per run: 256 targets, 1,000,000 probes, 900 open connections, 10,000 new connections per second.
+Limits per run: 256 targets, 1,000,000 probes, 4,500 open connections, 50,000 new connections per second.
 
 A hostname with several addresses is scanned on the first one that answers. Ctrl-C stops new connections and prints partial results; a second Ctrl-C does not wait for open ones.
 
