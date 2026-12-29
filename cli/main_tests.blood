@@ -228,6 +228,25 @@ priv fn output_of(args: Vec<str>, tty: bool) -> str fails { std.Malformed } {
     }
 }
 
+test "scan can be left out" {
+    assert expand(["localhost", "-p", "22"]) == ["scan", "localhost", "-p", "22"]
+    assert expand(["-p", "22", "localhost"]) == ["scan", "-p", "22", "localhost"]
+    assert expand(["scan", "diff"]) == ["scan", "diff"]
+    assert expand(["diff", "a", "b"]) == ["diff", "a", "b"]
+    for word in ["mcp", "--help", "--version"] { assert expand([word.clone()]) == [word.clone()] }
+    let nothing: Vec<str> = []
+    assert expand(nothing) == nothing
+    let short = std.json.decode<core.Report>(output_of(["127.0.0.1", "-p", "80", "--json"], false)?)?
+    assert short.settings == core.CAREFUL && short.ports == "80"
+    assert output_of(["127.0.0.1", "-p", "80", "--bleed"], true)?.contains("not bleeding")
+}
+
+test "misspelt commands are not scanned" {
+    assert misspelt("dif") == .Some("diff")
+    assert misspelt("sacn") == .Some("scan")
+    for word in ["", "scan", "diff", "mcp", "localhost", "10.0.0.1", "::1", "-p"] { assert misspelt(word) is .None }
+}
+
 test "dracula speaks only on a terminal" {
     assert output_of(["dracula"], true)?.contains("I never drink... wine. I only scan ports.")
     assert output_of(["dracula"], false)? == ""

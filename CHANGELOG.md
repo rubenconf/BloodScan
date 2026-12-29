@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `stab TARGET` is short for `stab scan TARGET`.
 - Higher limits: 4,500 open connections and 50,000 new connections per second. The defaults are unchanged.
 - The `ctf` profile opens 4,500 connections at 25,000 per second and gives up on silent ports sooner.
 - Services are identified while the scan goes on.

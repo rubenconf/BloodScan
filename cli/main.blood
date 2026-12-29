@@ -16,7 +16,7 @@ bundle ScanSystem = { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std
 @derive(cli.Command)
 @cli.Command(
     about: "Scan Targets And Banners: a TCP port scanner",
-    after_help: "Only scan systems you own or are explicitly authorised to test.",
+    after_help: "stab TARGET is short for stab scan TARGET.\nOnly scan systems you own or are explicitly authorised to test.",
 )
 pub enum Stab {
     Scan(ScanArgs)
@@ -290,6 +290,24 @@ priv fn say(text: str) -> u8 needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out(text)?; 0 } catch { std.sys.IoError { .. } => EXIT_FAILED }
 }
 
+/// Adds the `scan` that a command line starting with a target or a scan option leaves out.
+priv fn expand(given: Vec<str>) -> Vec<str> {
+    let first = if given.is_empty() { "" } else { given[0].clone() }
+    let known = ["", "scan", "diff", "mcp", "help", "-h", "--help", "-V", "--version"]
+    if known.any({ word => word == first }) { return given.clone() }
+    let args: Vec<str> = ["scan"]
+    for arg in given { args.push(arg.clone()) }
+    args
+}
+
+/// The command that a first word misspells by one letter.
+priv fn misspelt(word: str) -> Option<str> {
+    for command in ["scan", "diff", "mcp"] {
+        if word != command && std.text.damerau_levenshtein(word, command, 1) is .Some(_) { return .Some(command.clone()) }
+    }
+    .None
+}
+
 /// Runs a command line. The easter eggs are handled here because `cli` would
 /// mention hidden options in the help.
 pub fn run_args(given: Vec<str>) -> u8 needs { ScanSystem, std.sys.Env, std.sys.Fs } {
@@ -301,8 +319,12 @@ pub fn run_args(given: Vec<str>) -> u8 needs { ScanSystem, std.sys.Env, std.sys.
     if given == ["--version", "--verbose"] && is_playful(false) {
         return say("$VERSION (blood type: O-negative, universal donor)\n")
     }
-    let bleed = first == "scan" && given.any({ arg => arg == "--bleed" })
-    let args = if bleed { given.filter { arg => arg != "--bleed" } } else { given.clone() }
+    if misspelt(first) is .Some(command) {
+        return usage_error("unknown command '$first'; did you mean '$command'? To scan a host with that name, use 'stab scan $first'")
+    }
+    let full = expand(given)
+    let bleed = !full.is_empty() && full[0] == "scan" && full.any({ arg => arg == "--bleed" })
+    let args = if bleed { full.filter { arg => arg != "--bleed" } } else { move full }
     try {
         match cli.parse_versioned<Stab>("stab", VERSION, args)? {
             .Scan(scan) => run(scan, bleed),

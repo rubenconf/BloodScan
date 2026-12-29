@@ -2,6 +2,8 @@
 
 ## Scanning
 
+`stab TARGET` is short for `stab scan TARGET` and takes the same options. To scan a host named like a command, write `scan`.
+
 Output is text by default, or `--json`, `--ndjson` or `--sarif`. Results go to stdout, or to a file with `--output`; the warning and effective settings go to stderr. Run `stab scan --help` for all options.
 
 ```

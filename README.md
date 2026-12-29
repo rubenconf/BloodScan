@@ -11,10 +11,10 @@
 ## Use
 
 ```sh
-stab scan localhost                          # 1000 common ports
-stab scan 192.168.1.0/28 -p 22,8000-8100     # a range, chosen ports
-stab scan localhost --all                    # all 65,535 ports
-stab scan localhost --profile gentle         # slower and lighter
+stab localhost                               # 1000 common ports
+stab 192.168.1.0/28 -p 22,8000-8100          # a range, chosen ports
+stab localhost --all                         # all 65,535 ports
+stab localhost --profile gentle              # slower and lighter
 ```
 
 ```
@@ -28,8 +28,8 @@ PORT       STATE  SERVICE  VERSION
 Save a scan and compare it later:
 
 ```sh
-stab scan localhost --json --output before.json
-stab scan localhost --diff before.json
+stab localhost --json --output before.json
+stab localhost --diff before.json
 ```
 
 Results are also available as `--json`, `--ndjson` and `--sarif`. For AI agents, `stab mcp` starts an [MCP](https://modelcontextprotocol.io) server that can scan only this machine unless you pass `--allow`.
