@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - `stab TARGET` is short for `stab scan TARGET`.
 - Higher limits: 4,500 open connections and 50,000 new connections per second. The defaults are unchanged.

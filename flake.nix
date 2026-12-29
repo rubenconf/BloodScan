@@ -7,7 +7,7 @@
     { self, nixpkgs }:
     let
       bloodVersion = "0.0.26";
-      stabVersion = "0.1.0";
+      stabVersion = "0.2.0";
 
       # From SHA256SUMS.txt in the Blood release.
       bloodArchives = {
