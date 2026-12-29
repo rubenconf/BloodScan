@@ -104,6 +104,31 @@ test "identification stays within the batch and the rate" {
     }
 }
 
+layer CountedWaits: std.sys.Poll needs { std.sys.Poll, Attempts } {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        if Attempts.next() > 5000 { fail std.sys.io(.TimedOut, "wait") }
+        std.sys.Poll.wait(mut p, mut out, timeout_ns)?
+    }
+    ..
+}
+
+test "the scan sleeps between connections after identifying a service" {
+    provide { RealNet, Attempts.Count(), CountedWaits } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let ports: Vec<u16> = [std.sys.Net.local_port(listener)?]
+        for port in 1u64..=20 { ports.push(port.to_u16()) }
+        let hosts: Vec<core.Host> = [host("127.0.0.1")?]
+        scope {
+            let server = fork { serve(listener, "SSH-2.0-OpenSSH_9.6\r\n", "") }
+            let result = try scan(hosts, ports, core.Settings { rate: 20, timeout_ms: 100, ..QUICK }, true)
+            server.cancel()
+            assert name_of(result?.hosts[0].open[0]) == "ssh OpenSSH_9.6"
+        }
+        assert Attempts.next() < 1000
+    }
+}
+
 /// Only the first connection is accepted.
 layer AcceptsOnce: std.sys.Net needs { std.sys.Net, Attempts } {
     fn connect_start(addr: std.sys.SocketAddr) -> std.os.TcpConnectStart fails { std.sys.IoError } {
