@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Higher limits: 4,500 open connections and 50,000 new connections per second. The defaults are unchanged.
+- The `ctf` profile opens 4,500 connections at 25,000 per second and gives up on silent ports sooner.
+- Services are identified while the scan goes on.
+- SSH servers that send data right after their version no longer delay the scan or go unnamed.
+
 ## 0.1.0
 
 - Project skeleton, Nix development shell and CI.

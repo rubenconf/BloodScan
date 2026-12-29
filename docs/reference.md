@@ -20,7 +20,9 @@ On a terminal, text output adds a little personality. `--plain`, `--accessible`,
 | `ctf` | 4500 | 25,000 | 1000 ms | 1 |
 | `gentle` | 10 | 20 | 3000 ms | 2 |
 
-`--batch`, `--rate`, `--timeout` and `--retries` override the profile. The batch size and timeout adapt below these limits when a network drops packets or answers quickly.
+`--batch`, `--rate`, `--timeout` and `--retries` override the profile. The batch size and timeout adapt below these limits when a network drops packets, answers quickly or runs out of file descriptors.
+
+`ctf` trades some certainty for speed. It gives up on a silent port after a few round trips instead of the full timeout, so a port that answers unusually late can be reported as filtered. It also starts the next service request after 200 ms of silence, without waiting for the previous one to time out.
 
 Limits per run: 256 targets, 1,000,000 probes, 4,500 open connections, 50,000 new connections per second.
 
@@ -38,7 +40,7 @@ A hostname with several addresses is scanned on the first one that answers. Ctrl
 
 ## Service detection
 
-`stab` first listens for a greeting, then sends small, harmless requests. It recognises SSH, SMTP, FTP, POP3, IMAP, MySQL, HTTP, TLS, Redis, PostgreSQL and DNS. It never sends credentials.
+`stab` identifies open ports while the scan goes on, within the same limits. It first listens for a greeting, then sends small, harmless requests. It recognises SSH, SMTP, FTP, POP3, IMAP, MySQL, HTTP, TLS, Redis, PostgreSQL and DNS. It never sends credentials.
 
 - Each request uses its own connection, reads at most 2 KiB, and stops at the timeout.
 - A port that matches no rule is reported as `unknown`, not guessed from its number.
